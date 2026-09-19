@@ -1,7 +1,6 @@
 package personal.projects.sqlite.commands;
 
 import personal.projects.sqlite.entities.BTreeReader;
-import personal.projects.sqlite.entities.Database;
 import java.util.List;
 import java.util.stream.Collectors;
 
@@ -18,11 +17,8 @@ public class IndicesCommand implements Command {
 
     @Override
     public CommandResult execute(CommandContext context) {
-        Database db = context.database();
-        BTreeReader bTreeReader = new BTreeReader(db.memoryMap, db.pageSize);
-
-        // Read the master schema
-        List<BTreeReader.Row> schemaRows = bTreeReader.readTable(1);
+        BTreeReader reader = context.reader();
+        List<BTreeReader.Row> schemaRows = reader.readTable(1);
         
         String filterTable = context.parameters().isEmpty() ? null : context.parameters().get(0);
 
@@ -33,9 +29,9 @@ public class IndicesCommand implements Command {
                 .collect(Collectors.toList());
 
         if (indices.isEmpty()) {
-            return CommandResult.success("No indices found" + (filterTable != null ? " for table: " + filterTable : ""));
+            return CommandResult.SUCCESS.output("No indices found" + (filterTable != null ? " for table: " + filterTable : ""));
         }
 
-        return CommandResult.success(String.join("\n", indices));
+        return CommandResult.SUCCESS.output(String.join("\n", indices));
     }
 }

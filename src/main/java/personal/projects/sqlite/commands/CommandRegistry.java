@@ -7,25 +7,26 @@ import java.util.Optional;
 import java.util.ServiceLoader;
 
 public final class CommandRegistry {
-    private static final Map<String, Command> COMMANDS;
+    private static final CommandRegistry INSTANCE = new CommandRegistry();
+    private final Map<String, Command> commands;
 
-    static {
+    private CommandRegistry() {
         Map<String, Command> map = new HashMap<>();
-        
         ServiceLoader<Command> loader = ServiceLoader.load(Command.class);
         for (Command cmd : loader)
             map.put(cmd.getName().toLowerCase(), cmd);
-        
-        COMMANDS = Collections.unmodifiableMap(map);
+        commands = Collections.unmodifiableMap(map);
     }
 
-    public static Optional<Command> get(String name) {
-        return Optional.ofNullable(COMMANDS.get(name.toLowerCase()));
+    public static CommandRegistry getInstance() {
+        return INSTANCE;
     }
 
-    public static Map<String, Command> getCommands() {
-        return COMMANDS;
+    public Optional<Command> get(String name) {
+        return Optional.ofNullable(commands.get(name.toLowerCase()));
     }
-    
-    private CommandRegistry() {}
+
+    public Map<String, Command> getCommands() {
+        return commands;
+    }
 }

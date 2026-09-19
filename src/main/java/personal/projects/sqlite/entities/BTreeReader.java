@@ -1,17 +1,19 @@
 package personal.projects.sqlite.entities;
 
-import personal.projects.sqlite.utils.SegmentReader;
-import java.lang.foreign.MemorySegment;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 
+import personal.projects.sqlite.utils.SegmentReader;
+
 public class BTreeReader {
 
-    private final MemorySegment dbFile;
+    private final ByteBuffer dbFile;
     private final int pageSize;
 
-    public BTreeReader(MemorySegment dbFile, int pageSize) {
+    public BTreeReader(ByteBuffer dbFile, int pageSize) {
         this.dbFile = dbFile;
         this.pageSize = pageSize;
     }
@@ -26,16 +28,16 @@ public class BTreeReader {
         // Page 1 is special: the B-Tree header starts at offset 100
         int btreeHeaderOffset = (pageNumber == 1) ? 100 : 0;
         long pageStart = (long) (pageNumber - 1) * pageSize;
-        
-        // Wrap the segment slice in our high-performance reader
-        SegmentReader reader = new SegmentReader(dbFile.asSlice(pageStart, pageSize));
+
+        // Wrap the page slice in our high-performance reader
+        SegmentReader reader = new SegmentReader(pageSlice(pageStart));
         reader.goTo(btreeHeaderOffset);
 
-        int pageType = reader.readByte();
+        PageType pageType = PageType.fromByte((byte) reader.readByte());
         reader.goTo(btreeHeaderOffset + 3); // Skip freeblock to reach numCells
         int numCells = reader.readShort();
 
-        if (pageType == 0x05 || pageType == 0x02) {
+        if (pageType == PageType.INTERIOR_TABLE || pageType == PageType.INTERIOR_INDEX) {
             // Interior page
             for (int i = 0; i < numCells; i++) {
                 reader.goTo(btreeHeaderOffset + 12 + i * 2);
@@ -47,7 +49,7 @@ public class BTreeReader {
             // The right-most child pointer (offset header + 8) is not covered by the cell loop.
             reader.goTo(btreeHeaderOffset + 8);
             parsePage(reader.readInt(), rows);
-        } else if (pageType == 0x0D) {
+        } else if (pageType == PageType.LEAF_TABLE) {
             // Table leaf page
             for (int i = 0; i < numCells; i++) {
                 reader.goTo(btreeHeaderOffset + 8 + i * 2);
@@ -57,9 +59,9 @@ public class BTreeReader {
                 long payloadSize = reader.readVarInt();
                 long rowId = reader.readVarInt();
 
-                int headerOffsetBeforeSize = (int) reader.getOffset();
+                int payloadStart = (int) reader.getOffset();
                 int headerSize = (int) reader.readVarInt();
-                int headerEnd = headerOffsetBeforeSize + headerSize;
+                int headerEnd = payloadStart + headerSize;
 
                 List<Integer> serialTypes = new ArrayList<>();
                 while (reader.getOffset() < headerEnd) {
@@ -74,7 +76,8 @@ public class BTreeReader {
                     } else if (serialType >= 13 && serialType % 2 != 0) {
                         values.add(new String(reader.readNBytes(size), StandardCharsets.UTF_8));
                     } else if (serialType >= 12 && serialType % 2 == 0) {
-                        values.add(reader.readNBytes(size));
+                byte[] blobData = reader.readNBytes(size);
+                values.add(blobData);
                     } else {
                         // Numeric types
                         values.add(readNumeric(reader, serialType));
@@ -115,6 +118,15 @@ public class BTreeReader {
             case 9 -> 1L;
             default -> 0L; // Reserved or unexpected; treat as zero
         };
+    }
+
+    private final ByteOrder bigEndian = java.nio.ByteOrder.BIG_ENDIAN;
+    
+    private ByteBuffer pageSlice(long start) {
+        ByteBuffer view = dbFile.duplicate();
+        view.order(bigEndian);
+        view.position((int) start).limit((int) (start + pageSize));
+        return view.slice();
     }
 
     public record Row(long rowId, List<Object> columns) {}

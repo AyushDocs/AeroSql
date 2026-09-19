@@ -11,7 +11,10 @@ A lightweight Java implementation of a SQLite-compatible database engine, built 
 - **Binary Data Parsing**: Handles SQLite's binary format, including page headers and cell structures.
 - **Variable Length Integers**: Robust handling of SQLite's `varint` encoding.
 - **Metadata Management**: Reads table schemas and system information from SQLite's internal master table.
-- **Flexible Configuration**: Uses XML-based configuration for header fields to avoid hardcoding.
+- **Memory-Mapped I/O**: Zero-copy reads via `java.nio` `MappedByteBuffer` (a deviation from the Panama `MemorySegment` API, which the engine previously used).
+- **Virtual Threads**: Concurrent query execution and page fetching via `Executors.newVirtualThreadPerTaskExecutor()`.
+- **Parallel Sub-Queries**: Batch/parallel execution with cancellation-on-failure semantics.
+- **Performance Benchmarking**: `BenchmarkRunner` compares classic `sqlite3` CLI against AeroSQL on identical CREATE/INSERT/SELECT workloads.
 
 ## 🛠️ Prerequisites
 
@@ -53,33 +56,42 @@ Run directly from the source code without manually handling JARS:
 mvn exec:java -Dexec.args="sample.db .dbinfo"
 ```
 
-### 3. Using the legacy script
-```bash
-./sqlite.sh [path_to_db] [command]
-```
-
-### Examples
-
-**Get database information:**
-
-```bash
-
-./sqlite.sh sample.db ".dbinfo"
-```
-
-**List tables:**
-
-```bash
-
-./sqlite.sh sample.db ".tables"
-```
+`mvn exec:java -Dexec.mainClass=personal.projects.sqlite.Main -Dexec.args="sample.db CREATE TABLE t (id INTEGER, name TEXT); INSERT INTO t VALUES (1, 'hello');"` runs multiple statements in one invocation.
 
 ## 🏗️ Project Structure
 
 - `src/main/java`: Core logic for database parsing and SQL handling.
-- `src/main/resources`: Configuration files and resources.
-- `sqlite.sh`: Entry point script for running the application.
+- `src/main/resources`: Configuration files and resources (incl. `sqlite_header.spec`, the header-offset reference).
 - `pom.xml`: Dependency management and build configuration.
+
+## 📊 Benchmarking
+
+Compare classic SQLite against AeroSQL on the same workload (CREATE TABLE + bulk INSERT + SELECT *):
+
+```bash
+mvn package -DskipTests
+java -cp target/classes personal.projects.sqlite.benchmark.BenchmarkRunner [dir]
+```
+
+The runner drives the `sqlite3` CLI (executable must be on `$PATH`) and AeroSQL through the public `AeroSQL` API, reporting median timings over multiple runs.
+
+## 🔄 SQLite File Compatibility
+
+AeroSQL writes real SQLite database files that the standard `sqlite3` CLI can open,
+query, and continue editing (and vice-versa):
+
+```bash
+# AeroSQL writes a database...
+mvn exec:java -Dexec.args="sample.db CREATE TABLE users (id INTEGER, name TEXT); INSERT INTO users VALUES (1, 'alice');"
+
+# ...and the standard CLI reads it back (schema, rows, integrity all check out)
+sqlite3 sample.db "SELECT * FROM users;"
+sqlite3 sample.db "PRAGMA integrity_check;"
+```
+
+For standard-format interoperability, AeroSQL emits a fully spec-compliant 100-byte
+header (page size, change counter, schema format 4, UTF-8 text encoding) and stores
+schema in the `sqlite_master` b-tree on page 1, exactly like SQLite does.
 
 ## 🤝 Contributing
 

@@ -1,8 +1,6 @@
 package personal.projects.sqlite.entities;
 
-import java.lang.foreign.MemorySegment;
-import java.lang.foreign.ValueLayout;
-import java.nio.ByteOrder;
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -20,17 +18,8 @@ import personal.projects.sqlite.utils.SegmentReader;
  */
 public class BTreeWriter {
 
-    private static final int INTERIOR_INDEX = 0x02;
-    private static final int INTERIOR_TABLE = 0x05;
-    private static final int LEAF_INDEX = 0x0A;
-    private static final int LEAF_TABLE = 0x0D;
-
-    private static final ValueLayout.OfByte B = ValueLayout.JAVA_BYTE;
-    private static final ValueLayout.OfShort SHORT_BE = ValueLayout.JAVA_SHORT_UNALIGNED.withOrder(ByteOrder.BIG_ENDIAN);
-    private static final ValueLayout.OfInt INT_BE = ValueLayout.JAVA_INT_UNALIGNED.withOrder(ByteOrder.BIG_ENDIAN);
-
     private final Database database;
-    private final MemorySegment dbFile;
+    private final ByteBuffer dbFile;
     private final int pageSize;
 
     public BTreeWriter(Database database) {
@@ -39,9 +28,9 @@ public class BTreeWriter {
         this.pageSize = database.pageSize;
     }
 
-    public BTreeWriter(MemorySegment dbFile, int pageSize) {
+    public BTreeWriter(ByteBuffer dbFile, int pageSize) {
         this.database = null;
-        this.dbFile = dbFile;
+        this.dbFile = dbFile.duplicate().order(java.nio.ByteOrder.BIG_ENDIAN);
         this.pageSize = pageSize;
     }
 
@@ -72,7 +61,7 @@ public class BTreeWriter {
     }
 
     private int countSerialTypes(byte[] record) {
-        SegmentReader r = new SegmentReader(MemorySegment.ofArray(record));
+        SegmentReader r = new SegmentReader(java.nio.ByteBuffer.wrap(record));
         int headerSize = (int) r.readVarInt();
         long headerEnd = r.getOffset() + (headerSize - 1);
         int count = 0;
@@ -113,15 +102,15 @@ public class BTreeWriter {
 
     /** Returns a split to propagate up the tree, or null when the cell was inserted without splitting. */
     private TableSplit insertTable(int pageNo, long rowId, byte[] payload) {
-        int type = pageType(pageNo);
-        if (type == LEAF_TABLE) {
+        PageType type = pageType(pageNo);
+        if (type == PageType.LEAF_TABLE) {
             if (fitsTableLeaf(pageNo, rowId, payload)) {
                 insertIntoTableLeaf(pageNo, rowId, payload);
                 return null;
             }
             return splitTableLeaf(pageNo, rowId, payload);
         }
-        if (type != INTERIOR_TABLE) {
+        if (type != PageType.INTERIOR_TABLE) {
             throw new IllegalStateException("Unexpected page type " + type + " on page " + pageNo);
         }
         int child = childForRowId(pageNo, rowId);
@@ -208,11 +197,11 @@ public class BTreeWriter {
      * interior header/cells.
      */
     private void splitRootAsInterior(int rootPage, TableSplit split) {
-        int type = pageType(rootPage);
+        PageType type = pageType(rootPage);
         int leftPage = database.allocatePage();
-        if (type == LEAF_TABLE) {
+        if (type == PageType.LEAF_TABLE) {
             rewriteTableLeaf(leftPage, readTableLeafCells(rootPage));
-        } else if (type == INTERIOR_TABLE) {
+        } else if (type == PageType.INTERIOR_TABLE) {
             int rm = rightMostChild(rootPage);
             rewriteTableInterior(leftPage, readTableInteriorCells(rootPage), rm);
         } else {
@@ -236,11 +225,11 @@ public class BTreeWriter {
     }
 
     private boolean fitsTableLeaf(int pageNo, long rowId, byte[] payload) {
-        return fitsCell(pageNo, headerLen(LEAF_TABLE), tableLeafCellBytes(rowId, payload).length);
+        return fitsCell(pageNo, headerLen(PageType.LEAF_TABLE), tableLeafCellBytes(rowId, payload).length);
     }
 
     private boolean fitsTableInterior(int pageNo, TableInteriorUpdate update) {
-        return fitsCell(pageNo, headerLen(INTERIOR_TABLE), update.addedCell().length);
+        return fitsCell(pageNo, headerLen(PageType.INTERIOR_TABLE), update.addedCell().length);
     }
 
     // ============================ INDEX b-tree ============================
@@ -265,9 +254,9 @@ public class BTreeWriter {
      * separator records stored in interior cells (each is a real entry, stored exactly once).
      */
     private void collectIndexRecords(int pageNo, List<byte[]> out) {
-        int type = pageType(pageNo);
-        if (type == LEAF_INDEX) {
-            List<Integer> pointers = cellPointers(pageNo, headerLen(LEAF_INDEX));
+        PageType type = pageType(pageNo);
+        if (type == PageType.LEAF_INDEX) {
+            List<Integer> pointers = cellPointers(pageNo, headerLen(PageType.LEAF_INDEX));
             for (int off : pointers) {
                 SegmentReader r = new SegmentReader(pageSlice(pageNo));
                 r.goTo(off);
@@ -276,8 +265,8 @@ public class BTreeWriter {
             }
             return;
         }
-        if (type == INTERIOR_INDEX) {
-            List<Integer> pointers = cellPointers(pageNo, headerLen(INTERIOR_INDEX));
+        if (type == PageType.INTERIOR_INDEX) {
+            List<Integer> pointers = cellPointers(pageNo, headerLen(PageType.INTERIOR_INDEX));
             for (int off : pointers) {
                 SegmentReader r = new SegmentReader(pageSlice(pageNo));
                 r.goTo(off);
@@ -354,7 +343,7 @@ public class BTreeWriter {
         int n = records.size();
         while (i < n) {
             List<byte[]> group = new ArrayList<>();
-            long used = headerLen(LEAF_INDEX);
+            long used = headerLen(PageType.LEAF_INDEX);
             while (i < n) {
                 byte[] r = records.get(i);
                 long cellSize = varintLen(r.length) + r.length;
@@ -380,10 +369,10 @@ public class BTreeWriter {
     }
 
     private boolean recordsFitOneLeaf(List<byte[]> records) {
-        long used = headerLen(LEAF_INDEX);
+        long used = headerLen(PageType.LEAF_INDEX);
         for (byte[] r : records) {
             long cellSize = varintLen(r.length) + r.length;
-            if (used > headerLen(LEAF_INDEX) && cellSize + 2 + used > pageSize) return false;
+            if (used > headerLen(PageType.LEAF_INDEX) && cellSize + 2 + used > pageSize) return false;
             used += cellSize + 2;
         }
         return true;
@@ -393,7 +382,7 @@ public class BTreeWriter {
     private List<List<IndexEntry>> partitionIntoInteriors(List<IndexEntry> children) {
         List<List<IndexEntry>> groups = new ArrayList<>();
         List<IndexEntry> current = new ArrayList<>();
-        long used = headerLen(INTERIOR_INDEX);
+        long used = headerLen(PageType.INTERIOR_INDEX);
         for (int k = 0; k < children.size(); k++) {
             IndexEntry child = children.get(k);
             boolean isLast = k == children.size() - 1;
@@ -402,7 +391,7 @@ public class BTreeWriter {
             if (!current.isEmpty() && used + add > pageSize) {
                 groups.add(current);
                 current = new ArrayList<>();
-                used = headerLen(INTERIOR_INDEX);
+                used = headerLen(PageType.INTERIOR_INDEX);
             }
             current.add(child);
             used += add;
@@ -414,10 +403,10 @@ public class BTreeWriter {
 
     private void collectIndexPages(int pageNo, List<Integer> out) {
         out.add(pageNo);
-        int type = pageType(pageNo);
-        if (type == LEAF_INDEX) return;
-        if (type != INTERIOR_INDEX) throw new IllegalStateException("Unexpected index page type " + type);
-        List<Integer> pointers = cellPointers(pageNo, headerLen(INTERIOR_INDEX));
+        PageType type = pageType(pageNo);
+        if (type == PageType.LEAF_INDEX) return;
+        if (type != PageType.INTERIOR_INDEX) throw new IllegalStateException("Unexpected index page type " + type);
+        List<Integer> pointers = cellPointers(pageNo, headerLen(PageType.INTERIOR_INDEX));
         for (int off : pointers) {
             SegmentReader r = new SegmentReader(pageSlice(pageNo));
             r.goTo(off);
@@ -459,6 +448,10 @@ public class BTreeWriter {
             } else if (val instanceof Float f) {
                 header.addAll(toList(encodeVarInt(7)));
                 body.addAll(toList(longToBytesBE(Double.doubleToRawLongBits(f.doubleValue()))));
+            } else if (val instanceof byte[] blob) {
+                // Store raw blob
+                header.addAll(toList(encodeVarInt(blob.length * 2 + 12))); // blob serial type
+                body.addAll(toList(blob));
             } else {
                 throw new IllegalArgumentException("Unsupported value type: " + val.getClass().getName());
             }
@@ -520,37 +513,39 @@ public class BTreeWriter {
     private record TableInteriorCell(int childPage, long keyRowId) {}
     private record IndexEntry(int page, byte[] separator) {}
 
-    private int pageType(int pageNo) {
-        return dbFile.get(B, pageStart(pageNo) + btreeHeaderOffset(pageNo)) & 0xFF;
+    private PageType pageType(int pageNo) {
+        return PageType.fromByte(dbFile.get((int) (pageStart(pageNo) + btreeHeaderOffset(pageNo))));
     }
 
     private int numCells(int pageNo) {
-        return dbFile.get(SHORT_BE, pageStart(pageNo) + btreeHeaderOffset(pageNo) + 3) & 0xFFFF;
+        return dbFile.getShort((int) (pageStart(pageNo) + btreeHeaderOffset(pageNo) + 3)) & 0xFFFF;
     }
 
     private int contentStart(int pageNo) {
-        int cs = dbFile.get(SHORT_BE, pageStart(pageNo) + btreeHeaderOffset(pageNo) + 5) & 0xFFFF;
+        int cs = dbFile.getShort((int) (pageStart(pageNo) + btreeHeaderOffset(pageNo) + 5)) & 0xFFFF;
         return cs == 0 ? 65536 : cs;
     }
 
     private int rightMostChild(int pageNo) {
-        return dbFile.get(INT_BE, pageStart(pageNo) + btreeHeaderOffset(pageNo) + 8);
+        return dbFile.getInt((int) (pageStart(pageNo) + btreeHeaderOffset(pageNo) + 8));
     }
 
     private int btreeHeaderOffset(int pageNo) {
         return pageNo == 1 ? 100 : 0;
     }
 
-    private int headerLen(int pageType) {
-        return (pageType == INTERIOR_TABLE || pageType == INTERIOR_INDEX) ? 12 : 8;
+    private int headerLen(PageType pageType) {
+        return (pageType == PageType.INTERIOR_TABLE || pageType == PageType.INTERIOR_INDEX) ? 12 : 8;
     }
 
     private long pageStart(int pageNo) {
         return (long) (pageNo - 1) * pageSize;
     }
 
-    private MemorySegment pageSlice(int pageNo) {
-        return dbFile.asSlice(pageStart(pageNo), pageSize);
+    private ByteBuffer pageSlice(int pageNo) {
+        long start = pageStart(pageNo);
+        return dbFile.duplicate().order(java.nio.ByteOrder.BIG_ENDIAN)
+                .position((int) start).limit((int) (start + pageSize)).slice();
     }
 
     private List<Integer> cellPointers(int pageNo, int headerLen) {
@@ -558,14 +553,14 @@ public class BTreeWriter {
         int base = (int) pageStart(pageNo) + btreeHeaderOffset(pageNo) + headerLen;
         int n = numCells(pageNo);
         for (int i = 0; i < n; i++) {
-            pointers.add(dbFile.get(SHORT_BE, base + i * 2L) & 0xFFFF);
+            pointers.add(dbFile.getShort(base + i * 2) & 0xFFFF);
         }
         return pointers;
     }
 
     private List<TableLeafCell> readTableLeafCells(int pageNo) {
         List<TableLeafCell> cells = new ArrayList<>();
-        for (int off : cellPointers(pageNo, headerLen(LEAF_TABLE))) {
+        for (int off : cellPointers(pageNo, headerLen(PageType.LEAF_TABLE))) {
             SegmentReader r = new SegmentReader(pageSlice(pageNo));
             r.goTo(off);
             long payloadSize = r.readVarInt();
@@ -577,7 +572,7 @@ public class BTreeWriter {
 
     private List<TableInteriorCell> readTableInteriorCells(int pageNo) {
         List<TableInteriorCell> cells = new ArrayList<>();
-        for (int off : cellPointers(pageNo, headerLen(INTERIOR_TABLE))) {
+        for (int off : cellPointers(pageNo, headerLen(PageType.INTERIOR_TABLE))) {
             SegmentReader r = new SegmentReader(pageSlice(pageNo));
             r.goTo(off);
             int childPage = r.readInt();
@@ -625,24 +620,24 @@ public class BTreeWriter {
     /** Writes a cell into the page's content area and inserts its pointer at the given position. */
     private void insertCellAt(int pageNo, int pos, byte[] cell) {
         int hdr = btreeHeaderOffset(pageNo);
-        long pageStart = pageStart(pageNo);
+        int pageStart = (int) pageStart(pageNo);
         int n = numCells(pageNo);
         int cs = contentStart(pageNo);
         int newOff = cs - cell.length;
 
         for (int i = 0; i < cell.length; i++) {
-            dbFile.set(B, pageStart + newOff + i, cell[i]);
+            dbFile.put(pageStart + newOff + i, cell[i]);
         }
 
         // Shift the pointer array to make room at position `pos`, then insert the new pointer.
         for (int i = n; i > pos; i--) {
-            dbFile.set(SHORT_BE, pageStart + hdr + pointerBase(pageNo) + i * 2L,
-                    dbFile.get(SHORT_BE, pageStart + hdr + pointerBase(pageNo) + (i - 1) * 2L));
+            int ptrIdx = pageStart + hdr + pointerBase(pageNo) + i * 2;
+            dbFile.putShort(ptrIdx, dbFile.getShort(ptrIdx - 2));
         }
-        dbFile.set(SHORT_BE, pageStart + hdr + pointerBase(pageNo) + pos * 2L, (short) newOff);
+        dbFile.putShort(pageStart + hdr + pointerBase(pageNo) + pos * 2, (short) newOff);
 
-        dbFile.set(SHORT_BE, pageStart + hdr + 3, (short) (n + 1));
-        dbFile.set(SHORT_BE, pageStart + hdr + 5, (short) newOff);
+        dbFile.putShort(pageStart + hdr + 3, (short) (n + 1));
+        dbFile.putShort(pageStart + hdr + 5, (short) newOff);
     }
 
     private int pointerBase(int pageNo) {
@@ -656,52 +651,55 @@ public class BTreeWriter {
     private void zeroPageContent(int pageNo) {
         long start = pageStart(pageNo) + btreeHeaderOffset(pageNo);
         for (long i = start; i < pageStart(pageNo) + pageSize; i++) {
-            dbFile.set(B, i, (byte) 0);
+            dbFile.put((int) i, (byte) 0);
         }
     }
 
     private void rewriteTableLeaf(int pageNo, List<TableLeafCell> cells) {
         zeroPageContent(pageNo);
         int hdr = btreeHeaderOffset(pageNo);
-        dbFile.set(B, pageStart(pageNo) + hdr, (byte) LEAF_TABLE);
-        dbFile.set(SHORT_BE, pageStart(pageNo) + hdr + 3, (short) cells.size());
+        int pageStart = (int) pageStart(pageNo);
+        dbFile.put(pageStart + hdr, (byte) PageType.LEAF_TABLE.code);
+        dbFile.putShort(pageStart + hdr + 3, (short) cells.size());
         int cs = pageSize;
-        int base = (int) (pageStart(pageNo) + hdr + headerLen(LEAF_TABLE));
+        int base = pageStart + hdr + headerLen(PageType.LEAF_TABLE);
         for (int i = 0; i < cells.size(); i++) {
             byte[] cell = tableLeafCellBytes(cells.get(i).rowId(), cells.get(i).payload());
             int off = cs - cell.length;
-            for (int j = 0; j < cell.length; j++) dbFile.set(B, pageStart(pageNo) + off + j, cell[j]);
-            dbFile.set(SHORT_BE, base + i * 2L, (short) off);
+            for (int j = 0; j < cell.length; j++) dbFile.put(pageStart + off + j, cell[j]);
+            dbFile.putShort(base + i * 2, (short) off);
             cs = off;
         }
-        dbFile.set(SHORT_BE, pageStart(pageNo) + hdr + 5, (short) cs);
+        dbFile.putShort(pageStart + hdr + 5, (short) cs);
     }
 
     private void rewriteTableInterior(int pageNo, List<TableInteriorCell> cells, int rightMost) {
         zeroPageContent(pageNo);
         int hdr = btreeHeaderOffset(pageNo);
-        dbFile.set(B, pageStart(pageNo) + hdr, (byte) INTERIOR_TABLE);
-        dbFile.set(SHORT_BE, pageStart(pageNo) + hdr + 3, (short) cells.size());
-        dbFile.set(INT_BE, pageStart(pageNo) + hdr + 8, rightMost);
+        int pageStart = (int) pageStart(pageNo);
+        dbFile.put(pageStart + hdr, (byte) PageType.INTERIOR_TABLE.code);
+        dbFile.putShort(pageStart + hdr + 3, (short) cells.size());
+        dbFile.putInt(pageStart + hdr + 8, rightMost);
         int cs = pageSize;
-        int base = (int) (pageStart(pageNo) + hdr + headerLen(INTERIOR_TABLE));
+        int base = pageStart + hdr + headerLen(PageType.INTERIOR_TABLE);
         for (int i = 0; i < cells.size(); i++) {
             byte[] cell = tableInteriorCellBytes(cells.get(i).childPage(), cells.get(i).keyRowId());
             int off = cs - cell.length;
-            for (int j = 0; j < cell.length; j++) dbFile.set(B, pageStart(pageNo) + off + j, cell[j]);
-            dbFile.set(SHORT_BE, base + i * 2L, (short) off);
+            for (int j = 0; j < cell.length; j++) dbFile.put(pageStart + off + j, cell[j]);
+            dbFile.putShort(base + i * 2, (short) off);
             cs = off;
         }
-        dbFile.set(SHORT_BE, pageStart(pageNo) + hdr + 5, (short) cs);
+        dbFile.putShort(pageStart + hdr + 5, (short) cs);
     }
 
     private void rewriteIndexLeaf(int pageNo, List<byte[]> records) {
         zeroPageContent(pageNo);
         int hdr = btreeHeaderOffset(pageNo);
-        dbFile.set(B, pageStart(pageNo) + hdr, (byte) LEAF_INDEX);
-        dbFile.set(SHORT_BE, pageStart(pageNo) + hdr + 3, (short) records.size());
+        int pageStart = (int) pageStart(pageNo);
+        dbFile.put(pageStart + hdr, (byte) PageType.LEAF_INDEX.code);
+        dbFile.putShort(pageStart + hdr + 3, (short) records.size());
         int cs = pageSize;
-        int base = (int) (pageStart(pageNo) + hdr + headerLen(LEAF_INDEX));
+        int base = pageStart + hdr + headerLen(PageType.LEAF_INDEX);
         for (int i = 0; i < records.size(); i++) {
             byte[] rec = records.get(i);
             byte[] sizeVar = encodeVarInt(rec.length);
@@ -710,11 +708,11 @@ public class BTreeWriter {
             for (byte b : sizeVar) cell[p++] = b;
             for (byte b : rec) cell[p++] = b;
             int off = cs - cell.length;
-            for (int j = 0; j < cell.length; j++) dbFile.set(B, pageStart(pageNo) + off + j, cell[j]);
-            dbFile.set(SHORT_BE, base + i * 2L, (short) off);
+            for (int j = 0; j < cell.length; j++) dbFile.put(pageStart + off + j, cell[j]);
+            dbFile.putShort(base + i * 2, (short) off);
             cs = off;
         }
-        dbFile.set(SHORT_BE, pageStart(pageNo) + hdr + 5, (short) cs);
+        dbFile.putShort(pageStart + hdr + 5, (short) cs);
     }
 
     /**
@@ -727,11 +725,12 @@ public class BTreeWriter {
         zeroPageContent(pageNo);
         int hdr = btreeHeaderOffset(pageNo);
         int numCells = children.size() - 1;
-        dbFile.set(B, pageStart(pageNo) + hdr, (byte) INTERIOR_INDEX);
-        dbFile.set(SHORT_BE, pageStart(pageNo) + hdr + 3, (short) numCells);
-        dbFile.set(INT_BE, pageStart(pageNo) + hdr + 8, children.get(children.size() - 1).page());
+        int pageStart = (int) pageStart(pageNo);
+        dbFile.put(pageStart + hdr, (byte) PageType.INTERIOR_INDEX.code);
+        dbFile.putShort(pageStart + hdr + 3, (short) numCells);
+        dbFile.putInt(pageStart + hdr + 8, children.get(children.size() - 1).page());
         int cs = pageSize;
-        int base = (int) (pageStart(pageNo) + hdr + headerLen(INTERIOR_INDEX));
+        int base = pageStart + hdr + headerLen(PageType.INTERIOR_INDEX);
         for (int i = 0; i < numCells; i++) {
             IndexEntry child = children.get(i);
             byte[] sep = child.separator();
@@ -745,11 +744,11 @@ public class BTreeWriter {
             for (byte b : keyVar) cell[p++] = b;
             for (byte b : sep) cell[p++] = b;
             int off = cs - cell.length;
-            for (int j = 0; j < cell.length; j++) dbFile.set(B, pageStart(pageNo) + off + j, cell[j]);
-            dbFile.set(SHORT_BE, base + i * 2L, (short) off);
+            for (int j = 0; j < cell.length; j++) dbFile.put(pageStart + off + j, cell[j]);
+            dbFile.putShort(base + i * 2, (short) off);
             cs = off;
         }
-        dbFile.set(SHORT_BE, pageStart(pageNo) + hdr + 5, (short) cs);
+        dbFile.putShort(pageStart + hdr + 5, (short) cs);
     }
 
     // ============================ Key comparison ============================
@@ -767,8 +766,8 @@ public class BTreeWriter {
      * NULL &lt; INTEGER/REAL &lt; TEXT &lt; BLOB, column by column, limited to {@code maxColumns}.
      */
     private int compareRecords(byte[] a, byte[] b, int maxColumns) {
-        SegmentReader ra = new SegmentReader(MemorySegment.ofArray(a));
-        SegmentReader rb = new SegmentReader(MemorySegment.ofArray(b));
+        SegmentReader ra = new SegmentReader(java.nio.ByteBuffer.wrap(a));
+        SegmentReader rb = new SegmentReader(java.nio.ByteBuffer.wrap(b));
         int headerA = (int) ra.readVarInt();
         int headerB = (int) rb.readVarInt();
 

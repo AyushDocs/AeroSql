@@ -1,28 +1,23 @@
 package personal.projects.sqlite.utils;
 
-import java.lang.foreign.MemorySegment;
-import java.lang.foreign.ValueLayout;
+import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 
 /**
- * A high-performance reader powered by Project Panama's MemorySegment.
+ * A high-performance reader powered by a {@link ByteBuffer}.
  * Handles big-endian reads and SQLite varints type-safely.
  */
 public class SegmentReader {
     private long offset;
-    private final MemorySegment segment;
-
-    private static final ValueLayout.OfShort SHORT_BE = ValueLayout.JAVA_SHORT.withOrder(ByteOrder.BIG_ENDIAN).withByteAlignment(1);
-    private static final ValueLayout.OfInt INT_BE = ValueLayout.JAVA_INT.withOrder(ByteOrder.BIG_ENDIAN).withByteAlignment(1);
-    private static final ValueLayout.OfLong LONG_BE = ValueLayout.JAVA_LONG.withOrder(ByteOrder.BIG_ENDIAN).withByteAlignment(1);
+    private final ByteBuffer buffer;
 
     public SegmentReader(byte[] buffer) {
-        this.segment = MemorySegment.ofArray(buffer);
+        this.buffer = ByteBuffer.wrap(buffer).order(ByteOrder.BIG_ENDIAN);
         this.offset = 0;
     }
 
-    public SegmentReader(MemorySegment segment) {
-        this.segment = segment;
+    public SegmentReader(ByteBuffer buffer) {
+        this.buffer = buffer.duplicate().order(ByteOrder.BIG_ENDIAN);
         this.offset = 0;
     }
 
@@ -31,37 +26,37 @@ public class SegmentReader {
     }
 
     public int readByte() {
-        int val = segment.get(ValueLayout.JAVA_BYTE, offset) & 0xFF;
+        int val = buffer.get((int) offset) & 0xFF;
         offset += 1;
         return val;
     }
 
     public int readShort() {
-        int val = segment.get(SHORT_BE, offset) & 0xFFFF;
+        int val = buffer.getShort((int) offset) & 0xFFFF;
         offset += 2;
         return val;
     }
 
     public int readInt() {
-        int val = segment.get(INT_BE, offset);
+        int val = buffer.getInt((int) offset);
         offset += 4;
         return val;
     }
 
     public int readByteSigned() {
-        int val = segment.get(ValueLayout.JAVA_BYTE, offset);
+        int val = buffer.get((int) offset);
         offset += 1;
         return val;
     }
 
     public int readShortSigned() {
-        int val = segment.get(SHORT_BE, offset);
+        int val = buffer.getShort((int) offset);
         offset += 2;
         return val;
     }
 
     public int readIntSigned() {
-        int val = segment.get(INT_BE, offset);
+        int val = buffer.getInt((int) offset);
         offset += 4;
         return val;
     }
@@ -72,7 +67,7 @@ public class SegmentReader {
     public long readSignedIntN(int n) {
         long val = 0;
         for (int i = 0; i < n; i++) {
-            val = (val << 8) | (segment.get(ValueLayout.JAVA_BYTE, offset + i) & 0xFF);
+            val = (val << 8) | (buffer.get((int) offset + i) & 0xFF);
         }
         offset += n;
         int shift = 64 - 8 * n;
@@ -80,13 +75,14 @@ public class SegmentReader {
     }
 
     public long readLong() {
-        long val = segment.get(LONG_BE, offset);
+        long val = buffer.getLong((int) offset);
         offset += 8;
         return val;
     }
 
     public byte[] readNBytes(int n) {
-        byte[] result = segment.asSlice(offset, n).toArray(ValueLayout.JAVA_BYTE);
+        byte[] result = new byte[n];
+        buffer.get((int) offset, result);
         offset += n;
         return result;
     }
@@ -111,7 +107,7 @@ public class SegmentReader {
     }
 
     public boolean hasRemaining() {
-        return offset < segment.byteSize();
+        return offset < buffer.capacity();
     }
 
     public void skip(long n) {

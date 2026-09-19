@@ -1,10 +1,6 @@
 package personal.projects.sqlite.utils;
 
-import static personal.projects.sqlite.utils.SQLiteHeaderLayout.LAYOUT;
-
-import java.lang.foreign.MemoryLayout;
-import java.lang.foreign.MemorySegment;
-import java.lang.foreign.ValueLayout;
+import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.HashMap;
 import java.util.Map;
@@ -13,23 +9,64 @@ import personal.projects.sqlite.entities.Database.HeaderValue;
 import personal.projects.sqlite.entities.Database.HeaderValue.NumericValue;
 import personal.projects.sqlite.entities.Database.HeaderValue.StringValue;
 
+/**
+ * Parses the SQLite 100-byte file header into a name-to-value map.
+ *
+ * <p>Field offsets match the SQLite file-format spec (see sqlite_header.spec).
+ * Multi-byte fields are big-endian. The version/validation fields beyond the
+ * 100-byte header are skipped when the input is only the header.
+ */
 public class DatabaseHeaderParser {
 
-    private static final ValueLayout.OfShort SHORT_BE = ValueLayout.JAVA_SHORT.withOrder(ByteOrder.BIG_ENDIAN).withByteAlignment(1);
-    private static final ValueLayout.OfInt INT_BE = ValueLayout.JAVA_INT.withOrder(ByteOrder.BIG_ENDIAN).withByteAlignment(1);
-    private static final ValueLayout.OfLong LONG_BE = ValueLayout.JAVA_LONG.withOrder(ByteOrder.BIG_ENDIAN).withByteAlignment(1);
+    private enum Field { BYTE, SHORT, INT }
+
+    // name | offset | kind
+    private static final Object[][] FIELDS = {
+        {"magic", 0, Field.BYTE}, // handled as string
+        {"pageSize", 16, Field.SHORT},
+        {"writeVersion", 18, Field.BYTE},
+        {"readVersion", 19, Field.BYTE},
+        {"reservedSpace", 20, Field.BYTE},
+        {"maxPayloadFrac", 21, Field.BYTE},
+        {"minPayloadFrac", 22, Field.BYTE},
+        {"leafPayloadFrac", 23, Field.BYTE},
+        {"fileChangeCounter", 24, Field.INT},
+        {"pageCount", 28, Field.INT},
+        {"firstFreelistTrunkPage", 32, Field.INT},
+        {"totalFreelistPages", 36, Field.INT},
+        {"schemaCookie", 40, Field.INT},
+        {"schemaFormat", 44, Field.INT},
+        {"defaultCacheSize", 48, Field.INT},
+        {"largestRootBtreePage", 52, Field.INT},
+        {"textEncodingId", 56, Field.INT},
+        {"userVersion", 60, Field.INT},
+        {"incrementalVacuum", 64, Field.INT},
+        {"applicationId", 68, Field.INT},
+        {"reserved", 72, Field.BYTE},
+        {"versionValidFor", 92, Field.INT},
+        {"sqliteVersion", 96, Field.INT},
+    };
 
     public static Map<String, HeaderValue> parse(byte[] headerBytes) {
+        ByteBuffer buf = ByteBuffer.wrap(headerBytes).order(ByteOrder.BIG_ENDIAN);
         Map<String, HeaderValue> headerMap = new HashMap<>();
-        MemorySegment segment = MemorySegment.ofArray(headerBytes);
 
-        for (MemoryLayout member : LAYOUT.memberLayouts()) {
-            member.name().ifPresent(name -> {
-                if (name.equals("magic") || name.equals("reserved")) return;
+        headerMap.put("magic", new StringValue(new String(headerBytes, 0,
+                Math.min(16, headerBytes.length), java.nio.charset.StandardCharsets.US_ASCII)));
 
-                HeaderValue value = getValue(segment, member);
-                headerMap.put(name, value);
-            });
+        for (Object[] field : FIELDS) {
+            String name = (String) field[0];
+            if (name.equals("magic") || name.equals("reserved")) continue;
+
+            int offset = (int) field[1];
+            if (offset >= headerBytes.length) continue; // beyond the header slice
+
+            long value = switch ((Field) field[2]) {
+                case BYTE -> buf.get(offset) & 0xFF;
+                case SHORT -> buf.getShort(offset) & 0xFFFF;
+                case INT -> buf.getInt(offset);
+            };
+            headerMap.put(name, new NumericValue(value));
         }
 
         // Special handling for the 64k pageSize logic
@@ -38,17 +75,5 @@ public class DatabaseHeaderParser {
         headerMap.put("pageSize", new NumericValue(pageSize));
 
         return headerMap;
-    }
-
-    private static HeaderValue getValue(MemorySegment segment, MemoryLayout member) {
-        long offset = LAYOUT.byteOffset(MemoryLayout.PathElement.groupElement(member.name().get()));
-        
-        return switch (member) {
-            case ValueLayout.OfByte b -> new NumericValue((long) segment.get(b, offset));
-            case ValueLayout.OfShort s -> new NumericValue((long) segment.get(SHORT_BE, offset));
-            case ValueLayout.OfInt i -> new NumericValue((long) segment.get(INT_BE, offset));
-            case ValueLayout.OfLong l -> new NumericValue(segment.get(LONG_BE, offset));
-            default -> null; // Sequences like 'magic' are handled elsewhere
-        };
     }
 }

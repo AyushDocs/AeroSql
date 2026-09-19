@@ -18,7 +18,7 @@ build:
 ## run: Run the application (Usage: make run ARGS="db.db .dbinfo")
 run:
 	@if [ ! -f $(JAR) ]; then $(MAKE) build; fi
-	java --enable-preview --enable-native-access=ALL-UNNAMED -jar $(JAR) $(ARGS)
+	java -jar $(JAR) $(ARGS)
 
 ## dev: Run the application with techgrant.db for development
 dev:

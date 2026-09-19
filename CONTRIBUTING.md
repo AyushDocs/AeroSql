@@ -25,7 +25,7 @@ All types of contributions are welcome, from bug reports to new features.
 
 ## Development Setup
 
-This project uses Java 17 and Maven.
+This project uses Java 21 and Maven.
 
 ```bash
 # Clone the repository
@@ -34,8 +34,9 @@ git clone https://github.com/AyushDocs/SqliteClone.git
 # Build the project
 mvn clean package
 
-# Run the project
-./sqlite.sh your_database.db ".dbinfo"
+# Run the project (multiple statements can be chained with ';')
+mvn exec:java -Dexec.args="your_database.db .dbinfo"
+mvn exec:java -Dexec.args="your_database.db CREATE TABLE t (id INTEGER); INSERT INTO t VALUES (1);"
 ```
 
 ## Styling

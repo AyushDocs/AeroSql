@@ -1,20 +1,29 @@
 package personal.projects.sqlite.commands;
 
 /**
- * Represents the outcome of a command execution.
+ * Enum-based command result: SUCCESS or FAILURE, each carrying an output string.
+ * Use {@code CommandResult.SUCCESS.output("msg")} to create results.
  */
-public record CommandResult(String output, boolean success) {
+public enum CommandResult {
+    SUCCESS, FAILURE;
 
-    public static CommandResult success(String output) {
-        return new CommandResult(output, true);
+    private String output;
+
+    public CommandResult output(String output) {
+        this.output = output;
+        return this;
     }
 
-    public static CommandResult error(String message) {
-        return new CommandResult(message, false);
+    public String output() {
+        return output;
+    }
+
+    public boolean isSuccess() {
+        return this == SUCCESS;
     }
 
     @Override
     public String toString() {
-        return this.output;
+        return output;
     }
 }
