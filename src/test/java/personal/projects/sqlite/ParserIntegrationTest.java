@@ -2,10 +2,12 @@ package personal.projects.sqlite;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
+import java.nio.MappedByteBuffer;
 import java.nio.file.Files;
 import java.util.List;
 import org.junit.jupiter.api.Test;
@@ -235,6 +237,44 @@ class ParserIntegrationTest {
             // The table itself is untouched and still queryable.
             CommandResult result = exec(db, "SELECT * FROM t WHERE a = 1");
             assertTrue(result.output().contains("1"), result.output());
+        }
+    }
+
+    @Test
+    void growsMappingBeyondHeadroomAndPersistsData() throws IOException {
+        String path = Files.createTempFile(dbDir, "aerosql-grow", ".db").toString();
+        try (Database db = Database.open(path)) {
+            exec(db, "CREATE TABLE t (a INTEGER, b TEXT)");
+            exec(db, "INSERT INTO t VALUES (1, 'before')");
+
+            // Advance to the edge of the mapped headroom: the next allocation must re-map.
+            while ((long) (db.pageCount + 1) * db.pageSize <= db.memoryMap.capacity()) {
+                db.allocatePage();
+            }
+            long capacityBefore = db.memoryMap.capacity();
+            MappedByteBuffer mapBefore = db.memoryMap;
+
+            // CREATE TABLE allocates its root page mid-statement -> triggers the re-map
+            // while the writer/reader of that very statement are live.
+            exec(db, "CREATE TABLE t2 (x INTEGER)");
+            exec(db, "INSERT INTO t2 VALUES (9)");
+
+            assertNotSame(mapBefore, db.memoryMap, "expected the database to be re-mapped");
+            assertTrue(db.memoryMap.capacity() > capacityBefore, "mapping should have grown");
+
+            // Pre-growth data and post-growth schema writes are both visible.
+            CommandResult before = exec(db, "SELECT b FROM t WHERE a = 1");
+            assertTrue(before.output().contains("before"), before.output());
+            CommandResult after = exec(db, "SELECT x FROM t2");
+            assertTrue(after.output().contains("9"), after.output());
+        }
+
+        // Re-open: everything written through the grown mapping persisted to the file.
+        try (Database db = Database.open(path)) {
+            CommandResult result = exec(db, "SELECT b FROM t");
+            assertTrue(result.output().contains("before"), result.output());
+            CommandResult t2 = exec(db, "SELECT x FROM t2");
+            assertTrue(t2.output().contains("9"), t2.output());
         }
     }
 

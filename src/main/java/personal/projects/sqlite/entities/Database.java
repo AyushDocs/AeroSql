@@ -30,7 +30,7 @@ public class Database implements AutoCloseable {
     private static final int VERSION_VALID_FOR_OFFSET = 92;
     private static final int HEADROOM_PAGES = 256;
 
-    public final MappedByteBuffer memoryMap;
+    public MappedByteBuffer memoryMap;
     public final int pageSize;
     public int pageCount;
     private Map<String, HeaderValue> header;
@@ -168,24 +168,55 @@ public class Database implements AutoCloseable {
      * Allocates a new page number beyond the current page count and returns it.
      *
      * <p>Page numbers may temporarily exceed the file's logical end: the mapping
-     * includes {@code HEADROOM_PAGES} of room so inserts can make progress before an
-     * explicit file extension happens. The header page count is updated eagerly; if a
-     * later call in the same session would exceed the mapped headroom, an
-     * {@link IllegalStateException} is thrown — a full file-extension pass (grow the
-     * underlying file and re-map) is left as future work.</p>
+     * includes {@code HEADROOM_PAGES} of room so inserts can make progress without
+     * re-mapping on every page. When the headroom is exhausted the mapping is grown
+     * by another chunk — the old mapping is flushed to the file and replaced by a
+     * fresh one covering the whole file (see {@link #growMapping(long)}). Writers
+     * resolve the buffer through {@link #memoryMap} on every access, so they pick up
+     * the new mapping even mid-operation; a {@link BTreeReader} captured *before* a
+     * growth still views the old mapping, so commands should read a statement's rows
+     * before performing writes that may allocate pages.</p>
      */
     public synchronized int allocatePage() {
+        long needed = (long) (pageCount + 1) * pageSize;
+        if (needed > memoryMap.capacity()) {
+            growMapping(needed);
+        }
         pageCount += 1;
         long desiredByte = (long) pageCount * pageSize - 1;
-        if (desiredByte >= memoryMap.capacity()) {
-            long newMappedSize = desiredByte + 1;
-            throw new IllegalStateException(
-                    "Database file exceeded its initial mapped size (" + newMappedSize + " bytes). "
-                            + "File-growth re-mapping is not yet implemented.");
-        }
         memoryMap.put((int) desiredByte, (byte) 0);
         memoryMap.putInt(PAGE_COUNT_OFFSET, pageCount);
         return pageCount;
+    }
+
+    /**
+     * Re-maps the database file with another {@code HEADROOM_PAGES} chunk of room so
+     * {@link #allocatePage()} can keep handing out page numbers.
+     *
+     * <p>The old mapping is {@link MappedByteBuffer#force() forced} first so every byte
+     * written through it is in the file, then a new mapping covering {@code [0, newSize)}
+     * replaces {@link #memoryMap}. The new mapping observes all previously written data
+     * because both mappings are views of the same file, and pages beyond the old mapping
+     * start zero-filled like a freshly extended file.</p>
+     *
+     * @param minBytes the smallest mapping that can satisfy the pending allocation
+     */
+    private void growMapping(long minBytes) {
+        long newMappedSize = Math.max(minBytes,
+                (long) memoryMap.capacity() + (long) HEADROOM_PAGES * pageSize);
+        if (newMappedSize > Integer.MAX_VALUE) {
+            throw new IllegalStateException(
+                    "Database would exceed the 2 GiB ByteBuffer mapping limit (" + newMappedSize + " bytes).");
+        }
+        memoryMap.force();   // make everything written through the old mapping durable + visible
+        try {
+            MappedByteBuffer newMap = channel.map(FileChannel.MapMode.READ_WRITE, 0, newMappedSize);
+            newMap.order(ByteOrder.BIG_ENDIAN);
+            memoryMap = newMap;
+        } catch (IOException e) {
+            throw new IllegalStateException(
+                    "Failed to re-map the database file to " + newMappedSize + " bytes", e);
+        }
     }
 
     /** Increments the file change counter, as SQLite does after a committed change. */

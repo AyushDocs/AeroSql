@@ -23,19 +23,28 @@ import personal.projects.sqlite.utils.SegmentReader;
 public class BTreeWriter {
 
     private final Database database;
-    private final ByteBuffer dbFile;
+    private final ByteBuffer standaloneBuffer;
     private final int pageSize;
 
     public BTreeWriter(Database database) {
         this.database = database;
-        this.dbFile = database.memoryMap;
+        this.standaloneBuffer = null;
         this.pageSize = database.pageSize;
     }
 
-    public BTreeWriter(ByteBuffer dbFile, int pageSize) {
+    public BTreeWriter(ByteBuffer buffer, int pageSize) {
         this.database = null;
-        this.dbFile = dbFile.duplicate().order(java.nio.ByteOrder.BIG_ENDIAN);
+        this.standaloneBuffer = buffer.duplicate().order(java.nio.ByteOrder.BIG_ENDIAN);
         this.pageSize = pageSize;
+    }
+
+    /**
+     * The buffer backing this writer. Resolved on every access so a file-growth
+     * re-map performed by {@link Database#allocatePage()} is picked up mid-operation —
+     * a cached buffer would silently write into the abandoned mapping.
+     */
+    private ByteBuffer buf() {
+        return database != null ? database.memoryMap : standaloneBuffer;
     }
 
     /** Allocates a fresh page and initializes it as an empty table leaf. */
@@ -86,7 +95,7 @@ public class BTreeWriter {
     }
 
     public synchronized long nextRowId(int rootPage) {
-        BTreeReader reader = new BTreeReader(dbFile, pageSize);
+        BTreeReader reader = new BTreeReader(buf(), pageSize);
         return reader.readTable(rootPage).stream().mapToLong(BTreeReader.Row::rowId).max().orElse(0) + 1;
     }
 
@@ -651,20 +660,20 @@ public class BTreeWriter {
     private record IndexEntry(int page, byte[] separator) {}
 
     private PageType pageType(int pageNo) {
-        return PageType.fromByte(dbFile.get((int) (pageStart(pageNo) + btreeHeaderOffset(pageNo))));
+        return PageType.fromByte(buf().get((int) (pageStart(pageNo) + btreeHeaderOffset(pageNo))));
     }
 
     private int numCells(int pageNo) {
-        return dbFile.getShort((int) (pageStart(pageNo) + btreeHeaderOffset(pageNo) + 3)) & 0xFFFF;
+        return buf().getShort((int) (pageStart(pageNo) + btreeHeaderOffset(pageNo) + 3)) & 0xFFFF;
     }
 
     private int contentStart(int pageNo) {
-        int cs = dbFile.getShort((int) (pageStart(pageNo) + btreeHeaderOffset(pageNo) + 5)) & 0xFFFF;
+        int cs = buf().getShort((int) (pageStart(pageNo) + btreeHeaderOffset(pageNo) + 5)) & 0xFFFF;
         return cs == 0 ? 65536 : cs;
     }
 
     private int rightMostChild(int pageNo) {
-        return dbFile.getInt((int) (pageStart(pageNo) + btreeHeaderOffset(pageNo) + 8));
+        return buf().getInt((int) (pageStart(pageNo) + btreeHeaderOffset(pageNo) + 8));
     }
 
     private int btreeHeaderOffset(int pageNo) {
@@ -681,7 +690,7 @@ public class BTreeWriter {
 
     private ByteBuffer pageSlice(int pageNo) {
         long start = pageStart(pageNo);
-        return dbFile.duplicate().order(java.nio.ByteOrder.BIG_ENDIAN)
+        return buf().duplicate().order(java.nio.ByteOrder.BIG_ENDIAN)
                 .position((int) start).limit((int) (start + pageSize)).slice();
     }
 
@@ -690,7 +699,7 @@ public class BTreeWriter {
         int base = (int) pageStart(pageNo) + btreeHeaderOffset(pageNo) + headerLen;
         int n = numCells(pageNo);
         for (int i = 0; i < n; i++) {
-            pointers.add(dbFile.getShort(base + i * 2) & 0xFFFF);
+            pointers.add(buf().getShort(base + i * 2) & 0xFFFF);
         }
         return pointers;
     }
@@ -763,18 +772,18 @@ public class BTreeWriter {
         int newOff = cs - cell.length;
 
         for (int i = 0; i < cell.length; i++) {
-            dbFile.put(pageStart + newOff + i, cell[i]);
+            buf().put(pageStart + newOff + i, cell[i]);
         }
 
         // Shift the pointer array to make room at position `pos`, then insert the new pointer.
         for (int i = n; i > pos; i--) {
             int ptrIdx = pageStart + hdr + pointerBase(pageNo) + i * 2;
-            dbFile.putShort(ptrIdx, dbFile.getShort(ptrIdx - 2));
+            buf().putShort(ptrIdx, buf().getShort(ptrIdx - 2));
         }
-        dbFile.putShort(pageStart + hdr + pointerBase(pageNo) + pos * 2, (short) newOff);
+        buf().putShort(pageStart + hdr + pointerBase(pageNo) + pos * 2, (short) newOff);
 
-        dbFile.putShort(pageStart + hdr + 3, (short) (n + 1));
-        dbFile.putShort(pageStart + hdr + 5, (short) newOff);
+        buf().putShort(pageStart + hdr + 3, (short) (n + 1));
+        buf().putShort(pageStart + hdr + 5, (short) newOff);
     }
 
     private int pointerBase(int pageNo) {
@@ -788,7 +797,7 @@ public class BTreeWriter {
     private void zeroPageContent(int pageNo) {
         long start = pageStart(pageNo) + btreeHeaderOffset(pageNo);
         for (long i = start; i < pageStart(pageNo) + pageSize; i++) {
-            dbFile.put((int) i, (byte) 0);
+            buf().put((int) i, (byte) 0);
         }
     }
 
@@ -796,45 +805,45 @@ public class BTreeWriter {
         zeroPageContent(pageNo);
         int hdr = btreeHeaderOffset(pageNo);
         int pageStart = (int) pageStart(pageNo);
-        dbFile.put(pageStart + hdr, (byte) PageType.LEAF_TABLE.code);
-        dbFile.putShort(pageStart + hdr + 3, (short) cells.size());
+        buf().put(pageStart + hdr, (byte) PageType.LEAF_TABLE.code);
+        buf().putShort(pageStart + hdr + 3, (short) cells.size());
         int cs = pageSize;
         int base = pageStart + hdr + headerLen(PageType.LEAF_TABLE);
         for (int i = 0; i < cells.size(); i++) {
             byte[] cell = tableLeafCellBytes(cells.get(i).rowId(), cells.get(i).payload());
             int off = cs - cell.length;
-            for (int j = 0; j < cell.length; j++) dbFile.put(pageStart + off + j, cell[j]);
-            dbFile.putShort(base + i * 2, (short) off);
+            for (int j = 0; j < cell.length; j++) buf().put(pageStart + off + j, cell[j]);
+            buf().putShort(base + i * 2, (short) off);
             cs = off;
         }
-        dbFile.putShort(pageStart + hdr + 5, (short) cs);
+        buf().putShort(pageStart + hdr + 5, (short) cs);
     }
 
     private void rewriteTableInterior(int pageNo, List<TableInteriorCell> cells, int rightMost) {
         zeroPageContent(pageNo);
         int hdr = btreeHeaderOffset(pageNo);
         int pageStart = (int) pageStart(pageNo);
-        dbFile.put(pageStart + hdr, (byte) PageType.INTERIOR_TABLE.code);
-        dbFile.putShort(pageStart + hdr + 3, (short) cells.size());
-        dbFile.putInt(pageStart + hdr + 8, rightMost);
+        buf().put(pageStart + hdr, (byte) PageType.INTERIOR_TABLE.code);
+        buf().putShort(pageStart + hdr + 3, (short) cells.size());
+        buf().putInt(pageStart + hdr + 8, rightMost);
         int cs = pageSize;
         int base = pageStart + hdr + headerLen(PageType.INTERIOR_TABLE);
         for (int i = 0; i < cells.size(); i++) {
             byte[] cell = tableInteriorCellBytes(cells.get(i).childPage(), cells.get(i).keyRowId());
             int off = cs - cell.length;
-            for (int j = 0; j < cell.length; j++) dbFile.put(pageStart + off + j, cell[j]);
-            dbFile.putShort(base + i * 2, (short) off);
+            for (int j = 0; j < cell.length; j++) buf().put(pageStart + off + j, cell[j]);
+            buf().putShort(base + i * 2, (short) off);
             cs = off;
         }
-        dbFile.putShort(pageStart + hdr + 5, (short) cs);
+        buf().putShort(pageStart + hdr + 5, (short) cs);
     }
 
     private void rewriteIndexLeaf(int pageNo, List<byte[]> records) {
         zeroPageContent(pageNo);
         int hdr = btreeHeaderOffset(pageNo);
         int pageStart = (int) pageStart(pageNo);
-        dbFile.put(pageStart + hdr, (byte) PageType.LEAF_INDEX.code);
-        dbFile.putShort(pageStart + hdr + 3, (short) records.size());
+        buf().put(pageStart + hdr, (byte) PageType.LEAF_INDEX.code);
+        buf().putShort(pageStart + hdr + 3, (short) records.size());
         int cs = pageSize;
         int base = pageStart + hdr + headerLen(PageType.LEAF_INDEX);
         for (int i = 0; i < records.size(); i++) {
@@ -845,11 +854,11 @@ public class BTreeWriter {
             for (byte b : sizeVar) cell[p++] = b;
             for (byte b : rec) cell[p++] = b;
             int off = cs - cell.length;
-            for (int j = 0; j < cell.length; j++) dbFile.put(pageStart + off + j, cell[j]);
-            dbFile.putShort(base + i * 2, (short) off);
+            for (int j = 0; j < cell.length; j++) buf().put(pageStart + off + j, cell[j]);
+            buf().putShort(base + i * 2, (short) off);
             cs = off;
         }
-        dbFile.putShort(pageStart + hdr + 5, (short) cs);
+        buf().putShort(pageStart + hdr + 5, (short) cs);
     }
 
     /**
@@ -863,9 +872,9 @@ public class BTreeWriter {
         int hdr = btreeHeaderOffset(pageNo);
         int numCells = children.size() - 1;
         int pageStart = (int) pageStart(pageNo);
-        dbFile.put(pageStart + hdr, (byte) PageType.INTERIOR_INDEX.code);
-        dbFile.putShort(pageStart + hdr + 3, (short) numCells);
-        dbFile.putInt(pageStart + hdr + 8, children.get(children.size() - 1).page());
+        buf().put(pageStart + hdr, (byte) PageType.INTERIOR_INDEX.code);
+        buf().putShort(pageStart + hdr + 3, (short) numCells);
+        buf().putInt(pageStart + hdr + 8, children.get(children.size() - 1).page());
         int cs = pageSize;
         int base = pageStart + hdr + headerLen(PageType.INTERIOR_INDEX);
         for (int i = 0; i < numCells; i++) {
@@ -881,11 +890,11 @@ public class BTreeWriter {
             for (byte b : keyVar) cell[p++] = b;
             for (byte b : sep) cell[p++] = b;
             int off = cs - cell.length;
-            for (int j = 0; j < cell.length; j++) dbFile.put(pageStart + off + j, cell[j]);
-            dbFile.putShort(base + i * 2, (short) off);
+            for (int j = 0; j < cell.length; j++) buf().put(pageStart + off + j, cell[j]);
+            buf().putShort(base + i * 2, (short) off);
             cs = off;
         }
-        dbFile.putShort(pageStart + hdr + 5, (short) cs);
+        buf().putShort(pageStart + hdr + 5, (short) cs);
     }
 
     // ============================ Key comparison ============================
