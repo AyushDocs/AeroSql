@@ -54,11 +54,17 @@ public class AeroSQL implements AutoCloseable {
     }
 
     private void runStatement(Statement statement) {
-        CommandResult result = database.execute(statement);
-        if (result.isSuccess()) {
-            System.out.println(result.output());
-        } else {
-            System.err.println("Error: " + result.output());
+        try {
+            CommandResult result = database.execute(statement);
+            if (result.isSuccess()) {
+                System.out.println(result.output());
+            } else {
+                System.err.println("Error: " + result.output());
+            }
+        } catch (Exception e) {
+            // Mirror run(): report failures on stderr instead of letting a
+            // TableNotFoundException escape and crash non-REPL entry points.
+            System.err.println("Error: " + e.getMessage());
         }
     }
 
