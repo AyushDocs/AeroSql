@@ -43,7 +43,7 @@ import static personal.projects.sqlite.parser.Expr.OrExpr;
  *   Value            := NUMBER | STRING | "NULL" | ["+" | "-"] NUMBER
  *   OrExpr           := AndExpr ("OR" AndExpr)*
  *   AndExpr          := NotExpr ("AND" NotExpr)*
- *   NotExpr          := "NOT" NotExpr | ComparisonExpr
+ *   NotExpr          := "NOT" NotExpr | "(" OrExpr ")" | ComparisonExpr
  *   ComparisonExpr   := Operand ("IS" ["NOT"] "NULL" | ["NOT"] "LIKE" Operand
  *                       | ["NOT"] "IN" "(" Operand ("," Operand)* ")"
  *                       | ["NOT"] "BETWEEN" Operand "AND" Operand | RelOp Operand)
@@ -336,6 +336,13 @@ public final class SqlParser {
         if (atKeyword("NOT")) {
             expectKeyword("NOT");
             return new NotExpr(parseNotExpr());
+        }
+        if (at(TokenKind.LPAREN)) {
+            // Parenthesized sub-expression overrides AND/OR precedence.
+            expect(TokenKind.LPAREN);
+            Expr inner = parseOrExpr();
+            expect(TokenKind.RPAREN);
+            return inner;
         }
         return parseComparisonExpr();
     }

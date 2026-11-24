@@ -78,7 +78,10 @@ public final class ExprEvaluator {
         public Boolean visit(Expr.LikeExpr node) {
             Object value = node.value().accept(operands);
             Object pattern = node.pattern().accept(operands);
-            boolean matched = value != null && pattern != null && like(value.toString(), pattern.toString());
+            if (value == null || pattern == null) {
+                return false;   // NULL LIKE ... is NULL — matches nothing, for NOT LIKE too
+            }
+            boolean matched = like(value.toString(), pattern.toString());
             return node.negated() ? !matched : matched;
         }
 

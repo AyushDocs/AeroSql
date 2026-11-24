@@ -309,6 +309,39 @@ class SqlParserTest {
     }
 
     @Test
+    void parsesParenthesizedWhereGroups() {
+        // Parentheses override AND/OR precedence: (a=1 OR a=2) AND b='x'
+        SelectStatement grouped = (SelectStatement) SqlParser.parse(
+                "SELECT * FROM t WHERE (a = 1 OR a = 2) AND b = 'x'").get(0);
+        Expr.AndExpr and = assertInstanceOf(Expr.AndExpr.class, grouped.where());
+        assertInstanceOf(Expr.OrExpr.class, and.left());
+        assertInstanceOf(Expr.ComparisonExpr.class, and.right());
+
+        // Without the parens the same text parses as OR on top (precedence differs).
+        SelectStatement ungrouped = (SelectStatement) SqlParser.parse(
+                "SELECT * FROM t WHERE a = 1 OR a = 2 AND b = 'x'").get(0);
+        assertInstanceOf(Expr.OrExpr.class, ungrouped.where());
+
+        // Redundant and NOT (...) groupings.
+        SelectStatement nested = (SelectStatement) SqlParser.parse(
+                "SELECT * FROM t WHERE ((a = 1))").get(0);
+        assertInstanceOf(Expr.ComparisonExpr.class, nested.where());
+
+        SelectStatement notGroup = (SelectStatement) SqlParser.parse(
+                "SELECT * FROM t WHERE NOT (a = 1 AND b = 'x')").get(0);
+        Expr.NotExpr not = assertInstanceOf(Expr.NotExpr.class, notGroup.where());
+        assertInstanceOf(Expr.AndExpr.class, not.inner());
+    }
+
+    @Test
+    void throwsOnUnbalancedParentheses() {
+        assertThrows(SqlParseException.class, () -> SqlParser.parse("SELECT * FROM t WHERE (a = 1"));
+        assertThrows(SqlParseException.class, () -> SqlParser.parse("SELECT * FROM t WHERE a = 1)"));
+        assertThrows(SqlParseException.class, () -> SqlParser.parse("SELECT * FROM t WHERE ()"));
+        assertThrows(SqlParseException.class, () -> SqlParser.parse("SELECT * FROM t WHERE (a = 1))"));
+    }
+
+    @Test
     void parsesUpdate() {
         List<Statement> statements = SqlParser.parse("UPDATE t SET a = 1, b = 'x' WHERE a > 0");
         assertEquals(1, statements.size());

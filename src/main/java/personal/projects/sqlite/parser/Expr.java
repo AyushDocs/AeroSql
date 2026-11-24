@@ -10,7 +10,7 @@ import java.util.List;
  * <pre>
  *   OrExpr       := AndExpr ("OR" AndExpr)*
  *   AndExpr      := NotExpr ("AND" NotExpr)*
- *   NotExpr      := "NOT" NotExpr | ComparisonExpr
+ *   NotExpr      := "NOT" NotExpr | "(" OrExpr ")" | ComparisonExpr
  *   ComparisonExpr := Operand ("IS" ["NOT"] "NULL" | ["NOT"] "LIKE" Operand
  *                     | ["NOT"] "IN" "(" Operand ("," Operand)* ")"
  *                     | ["NOT"] "BETWEEN" Operand "AND" Operand
