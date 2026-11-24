@@ -27,6 +27,9 @@ import static personal.projects.sqlite.parser.Expr.OrExpr;
  *   CreateIndex      := "CREATE" ["UNIQUE"] "INDEX" ["IF" "NOT" "EXISTS"] IndexName
  *                     "ON" TableName "(" Identifier ("," Identifier)* ")"
  *   Select           := "SELECT" Projection "FROM" TableName ["WHERE" OrExpr]
+ *                        ["ORDER" "BY" OrderItem ("," OrderItem)*]
+ *                        ["LIMIT" Integer ["OFFSET" Integer | "," Integer]]
+ *   OrderItem        := Identifier ["ASC" | "DESC"]
  *   Insert           := "INSERT" "INTO" TableName ["(" Identifier ("," Identifier)* ")"]
  *                        "VALUES" "(" Value ("," Value)* ")"
  *                          ("," "(" Value ("," Value)* ")")*
@@ -218,7 +221,65 @@ public final class SqlParser {
             expectKeyword("WHERE");
             where = parseOrExpr();
         }
-        return new SelectStatement(projection, table, where);
+        List<SelectStatement.OrderItem> orderBy = parseOptionalOrderBy();
+        Long limit = null;
+        Long offset = null;
+        if (atKeyword("LIMIT")) {
+            expectKeyword("LIMIT");
+            limit = parseLimitValue();
+            if (atKeyword("OFFSET")) {
+                expectKeyword("OFFSET");
+                offset = parseLimitValue();
+            } else if (at(TokenKind.COMMA)) {
+                // SQLite's legacy "LIMIT n, m" form: offset first, then the limit.
+                expect(TokenKind.COMMA);
+                offset = limit;
+                limit = parseLimitValue();
+            }
+        }
+        return new SelectStatement(projection, table, where, orderBy, limit, offset);
+    }
+
+    private List<SelectStatement.OrderItem> parseOptionalOrderBy() {
+        if (!atKeyword("ORDER")) {
+            return List.of();
+        }
+        expectKeyword("ORDER");
+        expectKeyword("BY");
+        List<SelectStatement.OrderItem> items = new ArrayList<>();
+        while (true) {
+            String column = expectIdent("ORDER BY column");
+            boolean descending = false;
+            if (atKeyword("ASC")) {
+                expectKeyword("ASC");
+            } else if (atKeyword("DESC")) {
+                expectKeyword("DESC");
+                descending = true;
+            }
+            items.add(new SelectStatement.OrderItem(column, descending));
+            if (!at(TokenKind.COMMA)) {
+                break;
+            }
+            expect(TokenKind.COMMA);
+        }
+        return items;
+    }
+
+    /** A LIMIT/OFFSET argument: an unsigned or signed integer literal. */
+    private long parseLimitValue() {
+        boolean negative = false;
+        if (at(TokenKind.MINUS)) {
+            expect(TokenKind.MINUS);
+            negative = true;
+        } else if (at(TokenKind.PLUS)) {
+            expect(TokenKind.PLUS);
+        }
+        Token t = expect(TokenKind.NUMBER);
+        Object n = numberValue(t);
+        if (!(n instanceof Long l)) {
+            throw error("LIMIT/OFFSET requires an integer, found '" + t.text() + "'");
+        }
+        return negative ? -l : l;
     }
 
     private List<String> parseProjection() {

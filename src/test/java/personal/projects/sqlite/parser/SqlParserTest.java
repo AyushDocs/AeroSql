@@ -225,6 +225,44 @@ class SqlParserTest {
     }
 
     @Test
+    void parsesSelectWithOrderByAndLimit() {
+        SelectStatement stmt = (SelectStatement) SqlParser.parse(
+                "SELECT a, b FROM t WHERE a > 0 ORDER BY b DESC, a ASC LIMIT 10 OFFSET 5").get(0);
+        assertEquals(List.of(
+                new SelectStatement.OrderItem("b", true),
+                new SelectStatement.OrderItem("a", false)), stmt.orderBy());
+        assertEquals(10L, stmt.limit());
+        assertEquals(5L, stmt.offset());
+        assertInstanceOf(Expr.ComparisonExpr.class, stmt.where());
+    }
+
+    @Test
+    void parsesSelectDefaultsAndLegacyLimitCommaForm() {
+        SelectStatement plain = (SelectStatement) SqlParser.parse("SELECT * FROM t").get(0);
+        assertEquals(List.of(), plain.orderBy());
+        assertNull(plain.limit());
+        assertNull(plain.offset());
+
+        // SQLite's "LIMIT offset, count" legacy form.
+        SelectStatement commaForm = (SelectStatement) SqlParser.parse("SELECT * FROM t LIMIT 5, 10").get(0);
+        assertEquals(10L, commaForm.limit());
+        assertEquals(5L, commaForm.offset());
+
+        SelectStatement orderOnly = (SelectStatement) SqlParser.parse("SELECT * FROM t ORDER BY a").get(0);
+        assertEquals(List.of(new SelectStatement.OrderItem("a", false)), orderOnly.orderBy());
+        assertNull(orderOnly.limit());
+    }
+
+    @Test
+    void throwsOnMalformedSelectClauses() {
+        assertThrows(SqlParseException.class, () -> SqlParser.parse("SELECT * FROM t ORDER BY"));
+        assertThrows(SqlParseException.class, () -> SqlParser.parse("SELECT * FROM t ORDER a"));
+        assertThrows(SqlParseException.class, () -> SqlParser.parse("SELECT * FROM t LIMIT"));
+        assertThrows(SqlParseException.class, () -> SqlParser.parse("SELECT * FROM t LIMIT 2.5"));
+        assertThrows(SqlParseException.class, () -> SqlParser.parse("SELECT * FROM t LIMIT a"));
+    }
+
+    @Test
     void parsesUpdate() {
         List<Statement> statements = SqlParser.parse("UPDATE t SET a = 1, b = 'x' WHERE a > 0");
         assertEquals(1, statements.size());

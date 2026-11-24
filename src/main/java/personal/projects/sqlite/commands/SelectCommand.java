@@ -74,6 +74,16 @@ public class SelectCommand implements Command {
             dataRows = context.reader().readTable(rootPage);
         }
 
+        // Filter, then ORDER BY and apply the OFFSET/LIMIT window.
+        List<BTreeReader.Row> matched = new ArrayList<>();
+        for (BTreeReader.Row row : dataRows) {
+            if (ExprEvaluator.matches(where, row.rowId(), row.columns(), tableColumns)) {
+                matched.add(row);
+            }
+        }
+        sortRows(matched, select.orderBy(), tableColumns);
+        List<BTreeReader.Row> window = applyWindow(matched, select.offset(), select.limit());
+
         boolean allColumns = select.isStarProjection();
         List<Integer> columnIndexes = allColumns ? null : resolveProjection(select.projection(), tableColumns);
 
@@ -86,12 +96,7 @@ public class SelectCommand implements Command {
         }
 
         ConsoleTable table = new ConsoleTable(headers);
-        boolean anyOutput = false;
-        for (BTreeReader.Row row : dataRows) {
-            if (!ExprEvaluator.matches(where, row.rowId(), row.columns(), tableColumns)) {
-                continue;
-            }
-            anyOutput = true;
+        for (BTreeReader.Row row : window) {
             List<Object> displayCols = new ArrayList<>();
             if (allColumns) {
                 displayCols.add(row.rowId());
@@ -105,10 +110,66 @@ public class SelectCommand implements Command {
             table.addRow(displayCols);
         }
 
-        if (!anyOutput) {
+        if (window.isEmpty()) {
             return CommandResult.SUCCESS.output("Empty set.");
         }
         return CommandResult.SUCCESS.output(table.format());
+    }
+
+    /** Sorts rows by the ORDER BY keys (stable, multi-key, NULLs first ascending, like SQLite). */
+    private static void sortRows(List<BTreeReader.Row> rows, List<SelectStatement.OrderItem> orderBy,
+                                 List<String> tableColumns) {
+        if (orderBy == null || orderBy.isEmpty()) {
+            return;
+        }
+        for (SelectStatement.OrderItem item : orderBy) {
+            if (!"rowid".equalsIgnoreCase(item.column())
+                    && ExprEvaluator.indexOfColumn(tableColumns, item.column()) < 0) {
+                throw new IllegalArgumentException("no such column: " + item.column());
+            }
+        }
+        rows.sort((a, b) -> {
+            for (SelectStatement.OrderItem item : orderBy) {
+                int c = compareOrderValues(
+                        orderValue(a, item.column(), tableColumns),
+                        orderValue(b, item.column(), tableColumns));
+                if (c != 0) {
+                    return item.descending() ? -c : c;
+                }
+            }
+            return 0;
+        });
+    }
+
+    private static Object orderValue(BTreeReader.Row row, String column, List<String> tableColumns) {
+        if ("rowid".equalsIgnoreCase(column)) {
+            return row.rowId();
+        }
+        int idx = ExprEvaluator.indexOfColumn(tableColumns, column);
+        return idx < row.columns().size() ? row.columns().get(idx) : null;
+    }
+
+    /** SQLite-ish ordering: NULL &lt; numbers &lt; text; numbers compare numerically. */
+    private static int compareOrderValues(Object a, Object b) {
+        if (a == null || b == null) {
+            return a == null ? (b == null ? 0 : -1) : 1;
+        }
+        if (a instanceof Number x && b instanceof Number y) {
+            return Double.compare(x.doubleValue(), y.doubleValue());
+        }
+        if (a instanceof Number) return -1;
+        if (b instanceof Number) return 1;
+        return a.toString().compareTo(b.toString());
+    }
+
+    /** Applies OFFSET then LIMIT; a negative limit means "no limit", a negative offset means zero. */
+    private static List<BTreeReader.Row> applyWindow(List<BTreeReader.Row> rows, Long offset, Long limit) {
+        int from = offset == null ? 0 : (int) Math.max(0L, Math.min(offset, rows.size()));
+        int to = rows.size();
+        if (limit != null && limit >= 0) {
+            to = (int) Math.min((long) from + limit, rows.size());
+        }
+        return from == 0 && to == rows.size() ? rows : rows.subList(from, to);
     }
 
     /** A single-column point or range predicate derived from the parsed WHERE tree. */

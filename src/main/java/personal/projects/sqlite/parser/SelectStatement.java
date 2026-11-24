@@ -10,11 +10,19 @@ import java.util.Objects;
  *                   for "all columns"
  * @param table      the table to select from (required by the grammar)
  * @param where      the optional {@code WHERE} expression tree, {@code null} when absent
+ * @param orderBy    {@code ORDER BY} items in key order, empty when absent
+ * @param limit      maximum number of rows to return, or {@code null} for no limit
+ * @param offset     number of leading matched rows to skip, or {@code null} for none
  */
-public record SelectStatement(List<String> projection, String table, Expr where) implements Statement {
+public record SelectStatement(List<String> projection, String table, Expr where,
+                              List<OrderItem> orderBy, Long limit, Long offset) implements Statement {
+
+    /** One {@code ORDER BY} key: a column name (or {@code rowid}) and its direction. */
+    public record OrderItem(String column, boolean descending) {}
 
     public SelectStatement {
         projection = projection == null ? List.of() : List.copyOf(projection);
+        orderBy = orderBy == null ? List.of() : List.copyOf(orderBy);
         Objects.requireNonNull(table, "table");
     }
 
@@ -37,6 +45,9 @@ public record SelectStatement(List<String> projection, String table, Expr where)
         private List<String> projection = List.of();
         private String table;
         private Expr where;
+        private List<OrderItem> orderBy = List.of();
+        private Long limit;
+        private Long offset;
 
         private Builder() {}
 
@@ -56,8 +67,23 @@ public record SelectStatement(List<String> projection, String table, Expr where)
             return this;
         }
 
+        public Builder orderBy(List<OrderItem> orderBy) {
+            this.orderBy = orderBy;
+            return this;
+        }
+
+        public Builder limit(Long limit) {
+            this.limit = limit;
+            return this;
+        }
+
+        public Builder offset(Long offset) {
+            this.offset = offset;
+            return this;
+        }
+
         public SelectStatement build() {
-            return new SelectStatement(projection, table, where);
+            return new SelectStatement(projection, table, where, orderBy, limit, offset);
         }
     }
 }

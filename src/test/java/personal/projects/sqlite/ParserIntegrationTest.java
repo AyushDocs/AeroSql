@@ -41,6 +41,11 @@ class ParserIntegrationTest {
         return result;
     }
 
+    /** Strips ANSI color escapes so digit-position assertions see only table content. */
+    private static String plain(String s) {
+        return s.replaceAll("\\[[0-9;]*m", "");
+    }
+
     @Test
     void createInsertAndSelectAll() throws IOException {
         try (Database db = openDb()) {
@@ -138,6 +143,36 @@ class ParserIntegrationTest {
             // Rowids are assigned sequentially across the batch.
             CommandResult rows = exec(db, "SELECT rowid, a FROM t WHERE a = 3");
             assertTrue(rows.output().contains("3"), rows.output());
+        }
+    }
+
+    @Test
+    void orderByAscDescLimitAndOffset() throws IOException {
+        try (Database db = openDb()) {
+            exec(db, "CREATE TABLE t (a INTEGER, b TEXT)");
+            exec(db, "INSERT INTO t VALUES (3, 'c'), (1, 'a'), (2, 'b'), (4, 'd')");
+
+            CommandResult desc = exec(db, "SELECT a FROM t ORDER BY a DESC");
+            String out = plain(desc.output());
+            assertTrue(out.contains("4") && out.contains("3") && out.contains("2") && out.contains("1"), out);
+            assertTrue(out.indexOf('4') < out.indexOf('3')
+                    && out.indexOf('3') < out.indexOf('2')
+                    && out.indexOf('2') < out.indexOf('1'), out);
+
+            CommandResult asc = exec(db, "SELECT a FROM t ORDER BY a ASC LIMIT 2");
+            out = plain(asc.output());
+            assertTrue(out.indexOf('1') < out.indexOf('2'), out);
+            assertFalse(out.contains("3"), out);
+            assertFalse(out.contains("4"), out);
+
+            CommandResult window = exec(db, "SELECT a FROM t ORDER BY a LIMIT 2 OFFSET 1");
+            out = plain(window.output());
+            assertTrue(out.indexOf('2') < out.indexOf('3'), out);
+            assertFalse(out.contains("1"), out);
+            assertFalse(out.contains("4"), out);
+
+            CommandResult byText = exec(db, "SELECT b FROM t ORDER BY b LIMIT 1");
+            assertTrue(plain(byText.output()).contains("a"), byText.output());
         }
     }
 
