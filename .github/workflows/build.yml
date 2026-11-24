@@ -1,8 +1,9 @@
 name: Java CI with Maven
 
+# Runs on every branch push and on PRs targeting main, so feature branches
+# get the same signal as main instead of only building after a merge.
 on:
   push:
-    branches: ["main"]
   pull_request:
     branches: ["main"]
 
@@ -20,5 +21,12 @@ jobs:
         cache: maven
     - name: Build with Maven
       run: mvn -B package --file pom.xml
-    - name: Run Tests
-      run: mvn test
+    - name: Run Tests with coverage
+      run: mvn -B -Pcoverage test
+    - name: Upload coverage report
+      if: always()
+      uses: actions/upload-artifact@v4
+      with:
+        name: jacoco-report
+        path: target/site/jacoco/
+        if-no-files-found: ignore
