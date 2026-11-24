@@ -23,19 +23,11 @@ import personal.projects.sqlite.utils.SegmentReader;
 public class BTreeWriter {
 
     private final Database database;
-    private final ByteBuffer standaloneBuffer;
     private final int pageSize;
 
     public BTreeWriter(Database database) {
         this.database = database;
-        this.standaloneBuffer = null;
         this.pageSize = database.pageSize;
-    }
-
-    public BTreeWriter(ByteBuffer buffer, int pageSize) {
-        this.database = null;
-        this.standaloneBuffer = buffer.duplicate().order(java.nio.ByteOrder.BIG_ENDIAN);
-        this.pageSize = pageSize;
     }
 
     /**
@@ -44,7 +36,7 @@ public class BTreeWriter {
      * a cached buffer would silently write into the abandoned mapping.
      */
     private ByteBuffer buf() {
-        return database != null ? database.memoryMap : standaloneBuffer;
+        return database.memoryMap;
     }
 
     /** Allocates a fresh page and initializes it as an empty table leaf. */
