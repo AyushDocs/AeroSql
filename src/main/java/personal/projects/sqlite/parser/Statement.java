@@ -8,7 +8,8 @@ package personal.projects.sqlite.parser;
  * (e.g. {@code "CREATE"}, {@code "SELECT"}).
  */
 public sealed interface Statement
-        permits CreateTableStatement, CreateIndexStatement, SelectStatement, InsertStatement {
+        permits CreateTableStatement, CreateIndexStatement, SelectStatement, InsertStatement,
+        UpdateStatement, DeleteStatement, DropTableStatement, DropIndexStatement {
 
     /** The name of the command this statement dispatches to, e.g. {@code "CREATE"}. */
     String commandName();

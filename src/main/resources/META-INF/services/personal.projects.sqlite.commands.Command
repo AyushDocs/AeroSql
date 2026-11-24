@@ -4,3 +4,6 @@ personal.projects.sqlite.commands.SelectCommand
 personal.projects.sqlite.commands.IndicesCommand
 personal.projects.sqlite.commands.InsertCommand
 personal.projects.sqlite.commands.CreateCommand
+personal.projects.sqlite.commands.UpdateCommand
+personal.projects.sqlite.commands.DeleteCommand
+personal.projects.sqlite.commands.DropCommand

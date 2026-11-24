@@ -3,21 +3,12 @@ package personal.projects.sqlite.commands;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 import personal.projects.sqlite.entities.BTreeReader;
-import personal.projects.sqlite.exceptions.TableNotFoundException;
-import personal.projects.sqlite.parser.ExprVisitor;
 import personal.projects.sqlite.parser.Expr;
-import personal.projects.sqlite.parser.Expr.AndExpr;
 import personal.projects.sqlite.parser.Expr.ColumnExpr;
 import personal.projects.sqlite.parser.Expr.ComparisonExpr;
-import personal.projects.sqlite.parser.Expr.IsNullExpr;
-import personal.projects.sqlite.parser.Expr.LikeExpr;
 import personal.projects.sqlite.parser.Expr.LiteralExpr;
-import personal.projects.sqlite.parser.Expr.NotExpr;
-import personal.projects.sqlite.parser.Expr.OrExpr;
 import personal.projects.sqlite.parser.SelectStatement;
 import personal.projects.sqlite.parser.SqlParser;
 import personal.projects.sqlite.parser.Statement;
@@ -57,25 +48,14 @@ public class SelectCommand implements Command {
 
     private CommandResult executeSelect(CommandContext context, SelectStatement select) {
         String tableName = select.table();
-        requireTableExists(context.reader(), tableName);
-
-        List<BTreeReader.Row> schemaRows = context.reader().readTable(1);
-        BTreeReader.Row tableEntry = findTableEntry(schemaRows, tableName);
-
-        int rootPage = (int) (long) tableEntry.columns().get(3);
-        String createSql = (String) tableEntry.columns().get(4);
-
-        List<String> tableColumns = extractHeaders(createSql);
-        // extractHeaders() prefixes a synthetic "rowid"; remove it so indices align
-        // with BTreeReader.Row.columns() (CREATE TABLE columns only).
-        if (!tableColumns.isEmpty() && "rowid".equalsIgnoreCase(tableColumns.get(0))) {
-            tableColumns.remove(0);
-        }
+        TableSchema schema = TableSchema.resolve(context.reader(), tableName);
+        int rootPage = schema.rootPage();
+        List<String> tableColumns = schema.columns();
 
         Expr where = select.where();
         IndexCandidate candidate = where instanceof ComparisonExpr cmp
                 ? toIndexCandidate(cmp, tableColumns) : null;
-        IndexPlan plan = planIndex(context, schemaRows, tableName, tableColumns, candidate);
+        IndexPlan plan = planIndex(schema, candidate);
 
         List<BTreeReader.Row> dataRows;
         if (plan != null) {
@@ -108,7 +88,7 @@ public class SelectCommand implements Command {
         ConsoleTable table = new ConsoleTable(headers);
         boolean anyOutput = false;
         for (BTreeReader.Row row : dataRows) {
-            if (!evalWhere(where, row.rowId(), row.columns(), tableColumns)) {
+            if (!ExprEvaluator.matches(where, row.rowId(), row.columns(), tableColumns)) {
                 continue;
             }
             anyOutput = true;
@@ -136,29 +116,19 @@ public class SelectCommand implements Command {
     /** A resolved index access path: the index b-tree root plus the value/operator to probe it with. */
     private record IndexPlan(int rootPage, Object value, String operator) {}
 
-    private static final Pattern INDEX_COLUMNS_PATTERN = Pattern.compile(
-            "CREATE\\s+(UNIQUE\\s+)?INDEX\\s+(?:IF\\s+NOT\\s+EXISTS\\s+)?\\w+\\s+ON\\s+\\w+\\s*\\((.+)\\)",
-            Pattern.CASE_INSENSITIVE | Pattern.DOTALL);
-
     /**
-     * Chooses an index to accelerate {@code candidate} on {@code tblName}. A usable index is one
+     * Chooses an index to accelerate {@code candidate} on the table. A usable index is one
      * whose FIRST indexed column matches the predicate's column, because the index b-tree orders
      * records by that leading key (composite indexes may still serve a leading-column predicate).
      */
-    private IndexPlan planIndex(CommandContext context, List<BTreeReader.Row> schemaRows, String tblName,
-                                List<String> tableColumns, IndexCandidate candidate) {
-        if (candidate == null || candidate.columnIndex() < 0 || candidate.columnIndex() >= tableColumns.size()) {
+    private IndexPlan planIndex(TableSchema schema, IndexCandidate candidate) {
+        if (candidate == null || candidate.columnIndex() < 0 || candidate.columnIndex() >= schema.columns().size()) {
             return null;
         }
-        String predColumn = tableColumns.get(candidate.columnIndex());
-        for (BTreeReader.Row row : schemaRows) {
-            if (!"index".equals(row.columns().get(0))) continue;
-            if (!tblName.equalsIgnoreCase((String) row.columns().get(2))) continue;
-            Matcher m = INDEX_COLUMNS_PATTERN.matcher((String) row.columns().get(4));
-            if (!m.find()) continue;
-            List<String> indexColumns = CreateTableHandler.parseColumnNames(m.group(2));
-            if (indexColumns.isEmpty() || !predColumn.equalsIgnoreCase(indexColumns.get(0))) continue;
-            return new IndexPlan((int) (long) row.columns().get(3), candidate.value(), candidate.operator());
+        String predColumn = schema.columns().get(candidate.columnIndex());
+        for (TableSchema.Index index : schema.indexes()) {
+            if (index.columns().isEmpty() || !predColumn.equalsIgnoreCase(index.columns().get(0))) continue;
+            return new IndexPlan(index.rootPage(), candidate.value(), candidate.operator());
         }
         return null;
     }
@@ -183,7 +153,7 @@ public class SelectCommand implements Command {
         if (isRowId(c.name())) {
             return null;              // rowid has no physical index
         }
-        int columnIndex = indexOfColumn(tableColumns, c.name());
+        int columnIndex = ExprEvaluator.indexOfColumn(tableColumns, c.name());
         if (columnIndex < 0) {
             return null;              // no such column: nothing to probe
         }
@@ -213,192 +183,19 @@ public class SelectCommand implements Command {
         };
     }
 
-    private static int indexOfColumn(List<String> columns, String name) {
-        for (int i = 0; i < columns.size(); i++) {
-            if (columns.get(i).equalsIgnoreCase(name)) {
-                return i;
-            }
-        }
-        return -1;
-    }
-
     private static boolean isRowId(String name) {
         return "rowid".equalsIgnoreCase(name);
-    }
-
-    /** Evaluates a parsed WHERE expression against one row, using the {@link ExprVisitor} pattern. */
-    private static boolean evalWhere(Expr where, long rowId, List<Object> columns, List<String> tableColumns) {
-        return where == null ? true : where.accept(new WhereEvaluator(rowId, columns, tableColumns));
-    }
-
-    /** Where-clause evaluator: walks the parsed AST via double dispatch. */
-    private static final class WhereEvaluator implements ExprVisitor<Boolean> {
-        private final OperandEvaluator operands;
-
-        WhereEvaluator(long rowId, List<Object> columns, List<String> tableColumns) {
-            this.operands = new OperandEvaluator(rowId, columns, tableColumns);
-        }
-
-        @Override
-        public Boolean visit(Expr.ColumnExpr node) {
-            return node.accept(operands) != null;
-        }
-
-        @Override
-        public Boolean visit(Expr.LiteralExpr node) {
-            return node.value() != null;
-        }
-
-        @Override
-        public Boolean visit(Expr.ComparisonExpr node) {
-            return compareOperands(
-                    node.left().accept(operands), node.right().accept(operands), node.operator());
-        }
-
-        @Override
-        public Boolean visit(Expr.AndExpr node) {
-            return node.left().accept(this) && node.right().accept(this);
-        }
-
-        @Override
-        public Boolean visit(Expr.OrExpr node) {
-            return node.left().accept(this) || node.right().accept(this);
-        }
-
-        @Override
-        public Boolean visit(Expr.NotExpr node) {
-            return !node.inner().accept(this);
-        }
-
-        @Override
-        public Boolean visit(Expr.LikeExpr node) {
-            Object value = node.value().accept(operands);
-            Object pattern = node.pattern().accept(operands);
-            boolean matched = value != null && pattern != null && like(value.toString(), pattern.toString());
-            return node.negated() ? !matched : matched;
-        }
-
-        @Override
-        public Boolean visit(Expr.IsNullExpr node) {
-            boolean valueIsNull = node.value().accept(operands) == null;
-            return node.negated() ? !valueIsNull : valueIsNull;
-        }
-    }
-
-    /** Operand evaluator: resolves columns against the table columns and returns literals as-is. */
-    private static final class OperandEvaluator implements ExprVisitor<Object> {
-        private final long rowId;
-        private final List<Object> columns;
-        private final List<String> tableColumns;
-
-        OperandEvaluator(long rowId, List<Object> columns, List<String> tableColumns) {
-            this.rowId = rowId;
-            this.columns = columns;
-            this.tableColumns = tableColumns;
-        }
-
-        @Override
-        public Object visit(Expr.ColumnExpr node) {
-            return columnValue(node.name(), rowId, columns, tableColumns);
-        }
-
-        @Override
-        public Object visit(Expr.LiteralExpr node) {
-            return node.value();
-        }
-    }
-
-    private static Object columnValue(String name, long rowId, List<Object> columns, List<String> tableColumns) {
-        if (isRowId(name)) {
-            return rowId;
-        }
-        int idx = indexOfColumn(tableColumns, name);
-        if (idx < 0) {
-            throw new IllegalArgumentException("no such column: " + name);
-        }
-        return idx < columns.size() ? columns.get(idx) : null;
-    }
-
-    private static boolean compareOperands(Object actual, Object expected, String operator) {
-        if (actual == null || expected == null) {
-            return false;
-        }
-        int cmp = (actual instanceof Number a && expected instanceof Number b)
-                ? Double.compare(a.doubleValue(), b.doubleValue())
-                : actual.toString().compareTo(expected.toString());
-        return matchResult(operator, cmp);
-    }
-
-    private static boolean matchResult(String operator, int comparison) {
-        return switch (operator) {
-            case "=" -> comparison == 0;
-            case "!=", "<>" -> comparison != 0;
-            case "<" -> comparison < 0;
-            case "<=" -> comparison <= 0;
-            case ">" -> comparison > 0;
-            case ">=" -> comparison >= 0;
-            default -> throw new IllegalArgumentException("Unsupported operator: " + operator);
-        };
-    }
-
-    private static boolean like(String value, String pattern) {
-        StringBuilder regex = new StringBuilder();
-        for (int i = 0; i < pattern.length(); i++) {
-            char c = pattern.charAt(i);
-            if (c == '%') {
-                regex.append(".*");
-            } else if (c == '_') {
-                regex.append(".");
-            } else {
-                regex.append(Pattern.quote(String.valueOf(c)));
-            }
-        }
-        return Pattern.compile(regex.toString(), Pattern.CASE_INSENSITIVE).matcher(value).matches();
-    }
-
-    private static BTreeReader.Row findTableEntry(List<BTreeReader.Row> schemaRows, String tableName) {
-        return schemaRows.stream()
-                .filter(row -> "table".equals(row.columns().get(0)) && tableName.equalsIgnoreCase((String) row.columns().get(1)))
-                .findFirst()
-                .orElseThrow(() -> new TableNotFoundException(tableName));
-    }
-
-    private static void requireTableExists(BTreeReader reader, String tableName) {
-        boolean exists = reader.readTable(1).stream()
-                .filter(row -> "table".equals(row.columns().get(0)))
-                .anyMatch(row -> tableName.equalsIgnoreCase((String) row.columns().get(1)));
-        if (!exists) throw new TableNotFoundException(tableName);
     }
 
     private List<Integer> resolveProjection(List<String> projection, List<String> tableColumns) {
         List<Integer> indexes = new ArrayList<>();
         for (String col : projection) {
-            int idx = indexOfColumn(tableColumns, col);
+            int idx = ExprEvaluator.indexOfColumn(tableColumns, col);
             if (idx < 0) {
                 throw new IllegalArgumentException("no such column: " + col);
             }
             indexes.add(idx);
         }
         return indexes;
-    }
-
-    private List<String> extractHeaders(String sql) {
-        List<String> headers = new ArrayList<>();
-        headers.add("rowid");
-
-        try {
-            Pattern p = Pattern.compile("\\((.*)\\)", Pattern.DOTALL);
-            Matcher m = p.matcher(sql);
-            if (m.find()) {
-                String columnDefs = m.group(1);
-                String[] parts = columnDefs.split(",");
-                for (String part : parts) {
-                    headers.add(part.trim().split("\\s+")[0]);
-                }
-            }
-        } catch (Exception e) {
-            headers.add("data...");
-        }
-        return headers;
     }
 }

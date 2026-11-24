@@ -2,6 +2,7 @@ package personal.projects.sqlite;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
@@ -117,6 +118,147 @@ class ParserIntegrationTest {
             exec(db, "INSERT INTO t VALUES (5)");
             CommandResult result = exec(db, "SELECT * FROM t");
             assertTrue(result.output().contains("5"), result.output());
+        }
+    }
+
+    @Test
+    void updateRowsWithWhere() throws IOException {
+        try (Database db = openDb()) {
+            exec(db, "CREATE TABLE t (a INTEGER, b TEXT)");
+            exec(db, "INSERT INTO t VALUES (1, 'one')");
+            exec(db, "INSERT INTO t VALUES (2, 'two')");
+            exec(db, "INSERT INTO t VALUES (3, 'three')");
+
+            CommandResult result = exec(db, "UPDATE t SET b = 'changed' WHERE a >= 2");
+            assertTrue(result.output().contains("2 rows updated"), result.output());
+
+            CommandResult selected = exec(db, "SELECT b FROM t WHERE a = 1");
+            assertTrue(selected.output().contains("one"), selected.output());
+            assertFalse(selected.output().contains("changed"), selected.output());
+            CommandResult changed = exec(db, "SELECT b FROM t WHERE a = 3");
+            assertTrue(changed.output().contains("changed"), changed.output());
+        }
+    }
+
+    @Test
+    void updateWithColumnOperandAndNull() throws IOException {
+        try (Database db = openDb()) {
+            exec(db, "CREATE TABLE t (a INTEGER, b INTEGER)");
+            exec(db, "INSERT INTO t VALUES (7, 1)");
+            exec(db, "INSERT INTO t VALUES (8, 2)");
+
+            // b = a copies the column value; a = NULL writes SQL NULL.
+            exec(db, "UPDATE t SET b = a WHERE a = 7");
+            exec(db, "UPDATE t SET a = NULL WHERE a = 8");
+
+            CommandResult copy = exec(db, "SELECT b FROM t WHERE a = 7");
+            assertTrue(copy.output().contains("7"), copy.output());
+            CommandResult nulled = exec(db, "SELECT a FROM t WHERE b = 2");
+            assertTrue(nulled.output().contains("Empty set") || !nulled.output().contains("8"), nulled.output());
+        }
+    }
+
+    @Test
+    void updateMaintainsIndex() throws IOException {
+        try (Database db = openDb()) {
+            exec(db, "CREATE TABLE t (a INTEGER, b TEXT)");
+            exec(db, "INSERT INTO t VALUES (1, 'old')");
+            exec(db, "CREATE INDEX idx_a ON t (a)");
+
+            exec(db, "UPDATE t SET a = 42 WHERE b = 'old'");
+
+            // The rebuilt index resolves the NEW key to the row (index-driven read).
+            CommandResult viaIndex = exec(db, "SELECT b FROM t WHERE a = 42");
+            assertTrue(viaIndex.output().contains("old"), viaIndex.output());
+
+            // And the OLD key no longer resolves anything.
+            CommandResult stale = exec(db, "SELECT b FROM t WHERE a = 1");
+            assertTrue(stale.output().contains("Empty set"), stale.output());
+        }
+    }
+
+    @Test
+    void deleteRowsWithAndWithoutWhere() throws IOException {
+        try (Database db = openDb()) {
+            exec(db, "CREATE TABLE t (a INTEGER, b TEXT)");
+            exec(db, "INSERT INTO t VALUES (1, 'keep')");
+            exec(db, "INSERT INTO t VALUES (2, 'drop')");
+            exec(db, "INSERT INTO t VALUES (3, 'drop')");
+
+            CommandResult result = exec(db, "DELETE FROM t WHERE b = 'drop'");
+            assertTrue(result.output().contains("2 rows deleted"), result.output());
+
+            CommandResult remaining = exec(db, "SELECT b FROM t");
+            assertTrue(remaining.output().contains("keep"), remaining.output());
+            assertFalse(remaining.output().contains("drop"), remaining.output());
+
+            CommandResult rest = exec(db, "DELETE FROM t");
+            assertTrue(rest.output().contains("1 row deleted"), rest.output());
+            CommandResult empty = exec(db, "SELECT * FROM t");
+            assertTrue(empty.output().contains("Empty set"), empty.output());
+        }
+    }
+
+    @Test
+    void deleteMaintainsIndex() throws IOException {
+        try (Database db = openDb()) {
+            exec(db, "CREATE TABLE t (a INTEGER, b TEXT)");
+            exec(db, "INSERT INTO t VALUES (5, 'five')");
+            exec(db, "INSERT INTO t VALUES (6, 'six')");
+            exec(db, "CREATE INDEX idx_a ON t (a)");
+
+            exec(db, "DELETE FROM t WHERE a = 5");
+
+            // The index no longer resolves the deleted key.
+            CommandResult gone = exec(db, "SELECT b FROM t WHERE a = 5");
+            assertTrue(gone.output().contains("Empty set"), gone.output());
+            // The surviving key still does.
+            CommandResult alive = exec(db, "SELECT b FROM t WHERE a = 6");
+            assertTrue(alive.output().contains("six"), alive.output());
+        }
+    }
+
+    @Test
+    void dropIndexRemovesSchemaEntry() throws IOException {
+        try (Database db = openDb()) {
+            exec(db, "CREATE TABLE t (a INTEGER)");
+            exec(db, "INSERT INTO t VALUES (1)");
+            exec(db, "CREATE INDEX idx_a ON t (a)");
+
+            exec(db, "DROP INDEX idx_a");
+
+            BTreeReader reader = new BTreeReader(db.memoryMap, db.pageSize);
+            boolean indexGone = reader.readTable(1).stream()
+                    .noneMatch(row -> "index".equals(row.columns().get(0)));
+            assertTrue(indexGone, "expected no index entries left in sqlite_master");
+
+            // The table itself is untouched and still queryable.
+            CommandResult result = exec(db, "SELECT * FROM t WHERE a = 1");
+            assertTrue(result.output().contains("1"), result.output());
+        }
+    }
+
+    @Test
+    void dropTableRemovesTableAndItsIndexes() throws IOException {
+        try (Database db = openDb()) {
+            exec(db, "CREATE TABLE t (a INTEGER)");
+            exec(db, "INSERT INTO t VALUES (1)");
+            exec(db, "CREATE INDEX idx_a ON t (a)");
+
+            exec(db, "DROP TABLE t");
+
+            BTreeReader reader = new BTreeReader(db.memoryMap, db.pageSize);
+            assertTrue(reader.readTable(1).isEmpty(), "expected sqlite_master to be empty");
+
+            // Selecting from a dropped table fails with "no such table".
+            List<Statement> statements = SqlParser.parse("SELECT * FROM t");
+            assertThrows(Exception.class, () -> db.execute(statements.get(0)));
+
+            // DROP IF EXISTS on a missing table is a no-op success.
+            assertTrue(exec(db, "DROP TABLE IF EXISTS t").isSuccess());
+            // Without IF EXISTS it fails.
+            List<Statement> again = SqlParser.parse("DROP TABLE t");
+            assertFalse(db.execute(again.get(0)).isSuccess(), "expected failure for missing table");
         }
     }
 }

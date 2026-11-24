@@ -9,6 +9,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.Arrays;
 import java.util.List;
+import personal.projects.sqlite.parser.Expr;
 import personal.projects.sqlite.parser.Expr.AndExpr;
 import personal.projects.sqlite.parser.Expr.ColumnExpr;
 import personal.projects.sqlite.parser.Expr.ComparisonExpr;
@@ -17,6 +18,10 @@ import personal.projects.sqlite.parser.Expr.LikeExpr;
 import personal.projects.sqlite.parser.Expr.LiteralExpr;
 import personal.projects.sqlite.parser.Expr.NotExpr;
 import personal.projects.sqlite.parser.Expr.OrExpr;
+import personal.projects.sqlite.parser.DeleteStatement;
+import personal.projects.sqlite.parser.DropIndexStatement;
+import personal.projects.sqlite.parser.DropTableStatement;
+import personal.projects.sqlite.parser.UpdateStatement;
 import org.junit.jupiter.api.Test;
 
 class SqlParserTest {
@@ -85,7 +90,8 @@ class SqlParserTest {
 
     @Test
     void throwsOnUnsupportedStatement() {
-        assertThrows(SqlParseException.class, () -> SqlParser.parse("DROP TABLE t"));
+        assertThrows(SqlParseException.class, () -> SqlParser.parse("PRAGMA table_info(t)"));
+        assertThrows(SqlParseException.class, () -> SqlParser.parse("VACUUM"));
     }
 
     @Test
@@ -197,5 +203,73 @@ class SqlParserTest {
         assertThrows(SqlParseException.class, () -> SqlParser.parse("INSERT INTO t VALUES"));
         assertThrows(SqlParseException.class, () -> SqlParser.parse("INSERT INTO t VALUES (1,)"));
         assertThrows(SqlParseException.class, () -> SqlParser.parse("INSERT INTO t (a) VALUES ('unterminated"));
+    }
+
+    @Test
+    void parsesUpdate() {
+        List<Statement> statements = SqlParser.parse("UPDATE t SET a = 1, b = 'x' WHERE a > 0");
+        assertEquals(1, statements.size());
+        UpdateStatement stmt = (UpdateStatement) statements.get(0);
+        assertEquals("UPDATE", stmt.commandName());
+        assertEquals("t", stmt.table());
+        assertEquals(List.of("a", "b"), stmt.assignments().stream().map(UpdateStatement.Assignment::column).toList());
+        assertEquals(List.of(1L, "x"),
+                stmt.assignments().stream()
+                        .map(a -> ((Expr.LiteralExpr) a.value()).value())
+                        .toList());
+        assertInstanceOf(Expr.ComparisonExpr.class, stmt.where());
+    }
+
+    @Test
+    void parsesUpdateWithoutWhere() {
+        UpdateStatement stmt = (UpdateStatement) SqlParser.parse("UPDATE t SET a = NULL").get(0);
+        assertEquals("t", stmt.table());
+        assertNull(stmt.where());
+        assertEquals(1, stmt.assignments().size());
+    }
+
+    @Test
+    void parsesUpdateWithColumnOperand() {
+        // A bare identifier on the SET right-hand side is a column reference (SQLite semantics).
+        UpdateStatement stmt = (UpdateStatement) SqlParser.parse("UPDATE t SET b = a").get(0);
+        assertEquals(new ColumnExpr("a"), stmt.assignments().get(0).value());
+    }
+
+    @Test
+    void parsesDelete() {
+        List<Statement> statements = SqlParser.parse("DELETE FROM t");
+        assertEquals(1, statements.size());
+        DeleteStatement stmt = (DeleteStatement) statements.get(0);
+        assertEquals("DELETE", stmt.commandName());
+        assertEquals("t", stmt.table());
+        assertNull(stmt.where());
+
+        stmt = (DeleteStatement) SqlParser.parse("DELETE FROM t WHERE a = 1").get(0);
+        assertInstanceOf(Expr.ComparisonExpr.class, stmt.where());
+    }
+
+    @Test
+    void parsesDropTableAndIndex() {
+        DropTableStatement tableStmt = (DropTableStatement) SqlParser.parse("DROP TABLE t").get(0);
+        assertEquals("DROP", tableStmt.commandName());
+        assertEquals("t", tableStmt.table());
+        assertFalse(tableStmt.ifExists());
+
+        DropTableStatement ifExistsStmt = (DropTableStatement) SqlParser.parse("drop table if exists t").get(0);
+        assertTrue(ifExistsStmt.ifExists());
+
+        DropIndexStatement indexStmt = (DropIndexStatement) SqlParser.parse("DROP INDEX idx").get(0);
+        assertEquals("idx", indexStmt.name());
+        assertFalse(indexStmt.ifExists());
+    }
+
+    @Test
+    void throwsOnMalformedUpdateAndDelete() {
+        assertThrows(SqlParseException.class, () -> SqlParser.parse("UPDATE t"));
+        assertThrows(SqlParseException.class, () -> SqlParser.parse("UPDATE t SET"));
+        assertThrows(SqlParseException.class, () -> SqlParser.parse("UPDATE t SET a = 1 WHERE"));
+        assertThrows(SqlParseException.class, () -> SqlParser.parse("DELETE FROM"));
+        assertThrows(SqlParseException.class, () -> SqlParser.parse("DROP"));
+        assertThrows(SqlParseException.class, () -> SqlParser.parse("DROP TABLE"));
     }
 }

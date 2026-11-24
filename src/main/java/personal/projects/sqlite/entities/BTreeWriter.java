@@ -4,7 +4,11 @@ import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 
 import personal.projects.sqlite.utils.SegmentReader;
 
@@ -230,6 +234,135 @@ public class BTreeWriter {
 
     private boolean fitsTableInterior(int pageNo, TableInteriorUpdate update) {
         return fitsCell(pageNo, headerLen(PageType.INTERIOR_TABLE), update.addedCell().length);
+    }
+
+    // ============================ Row deletion and replacement ============================
+
+    /**
+     * Removes the rows with the given rowids from the table b-tree, in place: each row's
+     * leaf drops its cell and is rewritten. Interior separator keys may reference a removed
+     * rowid; they remain valid conservative bounds (left-child rowids stay &le; key, and
+     * right-child rowids stay &gt; key), so search routing is unaffected.
+     *
+     * @return how many rows were actually found and removed
+     */
+    public synchronized int deleteRows(int rootPage, Set<Long> rowIds) {
+        if (rowIds.isEmpty()) return 0;
+        Map<Integer, List<Long>> byLeaf = new HashMap<>();
+        for (long rowId : rowIds) {
+            byLeaf.computeIfAbsent(leafPageForRow(rootPage, rowId), k -> new ArrayList<>()).add(rowId);
+        }
+        int removed = 0;
+        for (Map.Entry<Integer, List<Long>> entry : byLeaf.entrySet()) {
+            int leaf = entry.getKey();
+            Set<Long> ids = new HashSet<>(entry.getValue());
+            List<TableLeafCell> cells = readTableLeafCells(leaf);
+            int before = cells.size();
+            cells.removeIf(cell -> ids.contains(cell.rowId()));
+            removed += before - cells.size();
+            rewriteTableLeaf(leaf, cells);
+        }
+        if (removed > 0) database.bumpChangeCounter();
+        return removed;
+    }
+
+    /**
+     * Replaces an existing row's values under the same rowid. The new payload is rewritten
+     * into the row's leaf when it still fits; otherwise the old cell is dropped and the row
+     * is re-inserted through the normal path, which splits pages as needed.
+     *
+     * @throws IllegalStateException if the rowid is not present in the table
+     */
+    public synchronized void replaceRow(int rootPage, long rowId, List<Object> newValues) {
+        int leaf = leafPageForRow(rootPage, rowId);
+        List<TableLeafCell> cells = readTableLeafCells(leaf);
+        int idx = -1;
+        for (int i = 0; i < cells.size(); i++) {
+            if (cells.get(i).rowId() == rowId) {
+                idx = i;
+                break;
+            }
+        }
+        if (idx < 0) {
+            throw new IllegalStateException("Row " + rowId + " not found under root page " + rootPage);
+        }
+
+        byte[] newPayload = encodeRecord(newValues);
+        List<TableLeafCell> rewritten = new ArrayList<>(cells);
+        rewritten.set(idx, new TableLeafCell(rowId, newPayload));
+        if (fitsRewrittenLeaf(leaf, rewritten)) {
+            rewriteTableLeaf(leaf, rewritten);
+            database.bumpChangeCounter();
+            return;
+        }
+        // The new payload does not fit this leaf: drop the old cell first, then re-insert
+        // through the split path so the b-tree stays balanced.
+        List<TableLeafCell> without = new ArrayList<>(cells);
+        without.remove(idx);
+        rewriteTableLeaf(leaf, without);
+        TableSplit split = insertTable(rootPage, rowId, newPayload);
+        if (split != null) {
+            splitRootAsInterior(rootPage, split);
+        }
+        database.bumpChangeCounter();
+    }
+
+    /**
+     * Rebuilds an index b-tree from index entries derived from {@code rows} — the maintenance
+     * path used after UPDATE/DELETE so an index never goes stale. Reuses the pages the index
+     * already owns and allocates more only when the rebuilt tree needs them.
+     *
+     * @param indexRootPage root page of the index b-tree (from sqlite_master)
+     * @param rows          the table's rows after the modification
+     * @param indexColumns  the indexed column names, in key order
+     * @param tableColumns  the table's declared column names, for resolving {@code indexColumns}
+     */
+    public synchronized void rebuildIndexFromRows(int indexRootPage, List<BTreeReader.Row> rows,
+                                                   List<String> indexColumns, List<String> tableColumns) {
+        List<byte[]> records = new ArrayList<>();
+        for (BTreeReader.Row row : rows) {
+            List<Object> fullKey = new ArrayList<>();
+            for (String col : indexColumns) {
+                if ("rowid".equalsIgnoreCase(col)) {
+                    fullKey.add(row.rowId());
+                    continue;
+                }
+                int idx = indexOfColumn(tableColumns, col);
+                fullKey.add(idx >= 0 && idx < row.columns().size() ? row.columns().get(idx) : null);
+            }
+            fullKey.add(row.rowId());   // the rowid is always the index key's trailing field
+            records.add(encodeRecord(fullKey));
+        }
+        records.sort(BTreeWriter::compareRecords);
+        rebuildIndex(indexRootPage, records);
+        database.bumpChangeCounter();
+    }
+
+    private int leafPageForRow(int rootPage, long rowId) {
+        int page = rootPage;
+        while (pageType(page) == PageType.INTERIOR_TABLE) {
+            page = childForRowId(page, rowId);
+        }
+        if (pageType(page) != PageType.LEAF_TABLE) {
+            throw new IllegalStateException("Unexpected page type " + pageType(page) + " on page " + page);
+        }
+        return page;
+    }
+
+    /** True when rewriting {@code cells} into the leaf would pack them without overlapping the pointer array. */
+    private boolean fitsRewrittenLeaf(int pageNo, List<TableLeafCell> cells) {
+        long used = btreeHeaderOffset(pageNo) + headerLen(PageType.LEAF_TABLE) + 2L * cells.size();
+        for (TableLeafCell cell : cells) {
+            used += tableLeafCellBytes(cell.rowId(), cell.payload()).length;
+        }
+        return used <= pageSize;
+    }
+
+    private static int indexOfColumn(List<String> columns, String name) {
+        for (int i = 0; i < columns.size(); i++) {
+            if (columns.get(i).equalsIgnoreCase(name)) return i;
+        }
+        return -1;
     }
 
     // ============================ INDEX b-tree ============================

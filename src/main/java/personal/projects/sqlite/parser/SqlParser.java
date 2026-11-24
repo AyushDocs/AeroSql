@@ -18,7 +18,7 @@ import static personal.projects.sqlite.parser.Expr.OrExpr;
  * <p>The grammar implemented so far:
  *
  * <pre>
- *   Statement        := CreateTable | CreateIndex | Select | Insert
+ *   Statement        := CreateTable | CreateIndex | Select | Insert | Update | Delete | Drop
  *   CreateTable      := "CREATE" "TABLE" ["IF" "NOT" "EXISTS"] TableName "(" ColumnDef ("," ColumnDef)* ")"
  *   ColumnDef        := Identifier [TypeName] [ColumnConstraint]*
  *   ColumnConstraint := "PRIMARY" "KEY" | "NOT" "NULL" | "UNIQUE"
@@ -29,6 +29,10 @@ import static personal.projects.sqlite.parser.Expr.OrExpr;
  *   Select           := "SELECT" Projection "FROM" TableName ["WHERE" OrExpr]
  *   Insert           := "INSERT" "INTO" TableName ["(" Identifier ("," Identifier)* ")"]
  *                        "VALUES" "(" Value ("," Value)* ")"
+ *   Update           := "UPDATE" TableName "SET" Assignment ("," Assignment)* ["WHERE" OrExpr]
+ *   Assignment       := Identifier "=" Operand
+ *   Delete           := "DELETE" "FROM" TableName ["WHERE" OrExpr]
+ *   Drop             := "DROP" ("TABLE" | "INDEX") ["IF" "EXISTS"] Identifier
  *   Projection       := ("*" | Identifier) ("," ("*" | Identifier))*
  *   Value            := NUMBER | STRING | "NULL" | ["+" | "-"] NUMBER
  *   OrExpr           := AndExpr ("OR" AndExpr)*
@@ -74,7 +78,74 @@ public final class SqlParser {
         if (start.isKeyword("INSERT")) {
             return parseInsert();
         }
+        if (start.isKeyword("UPDATE")) {
+            return parseUpdate();
+        }
+        if (start.isKeyword("DELETE")) {
+            return parseDelete();
+        }
+        if (start.isKeyword("DROP")) {
+            return parseDrop();
+        }
         throw error("Unsupported statement starting with '" + start.text() + "'");
+    }
+
+    private UpdateStatement parseUpdate() {
+        expectKeyword("UPDATE");
+        String table = expectIdent("table name");
+        expectKeyword("SET");
+        List<UpdateStatement.Assignment> assignments = new ArrayList<>();
+        while (true) {
+            String column = expectIdent("column name");
+            expect(TokenKind.EQ);
+            assignments.add(new UpdateStatement.Assignment(column, parseOperand(true)));
+            if (at(TokenKind.COMMA)) {
+                expect(TokenKind.COMMA);
+            } else {
+                break;
+            }
+        }
+        Expr where = parseOptionalWhere();
+        return new UpdateStatement(table, assignments, where);
+    }
+
+    private DeleteStatement parseDelete() {
+        expectKeyword("DELETE");
+        expectKeyword("FROM");
+        String table = expectIdent("table name");
+        return new DeleteStatement(table, parseOptionalWhere());
+    }
+
+    private Statement parseDrop() {
+        expectKeyword("DROP");
+        if (atKeyword("TABLE")) {
+            expectKeyword("TABLE");
+            boolean ifExists = parseIfExists();
+            return new DropTableStatement(expectIdent("table name"), ifExists);
+        }
+        if (atKeyword("INDEX")) {
+            expectKeyword("INDEX");
+            boolean ifExists = parseIfExists();
+            return new DropIndexStatement(expectIdent("index name"), ifExists);
+        }
+        throw error("Expected TABLE or INDEX after DROP");
+    }
+
+    private Expr parseOptionalWhere() {
+        if (!atKeyword("WHERE")) {
+            return null;
+        }
+        expectKeyword("WHERE");
+        return parseOrExpr();
+    }
+
+    private boolean parseIfExists() {
+        if (!atKeyword("IF")) {
+            return false;
+        }
+        expectKeyword("IF");
+        expectKeyword("EXISTS");
+        return true;
     }
 
     private InsertStatement parseInsert() {
