@@ -243,7 +243,7 @@ public class BTreeWriter {
         List<byte[]> records = new ArrayList<>();
         collectIndexRecords(rootPage, records);
         records.add(newRecord);
-        records.sort(this::compareRecords);
+        records.sort(BTreeWriter::compareRecords);
 
         rebuildIndex(rootPage, records);
         database.bumpChangeCounter();
@@ -422,7 +422,11 @@ public class BTreeWriter {
 
     // ============================ Record encoding ============================
 
-    private byte[] encodeRecord(List<Object> values) {
+    /**
+     * Encodes a list of values as a SQLite record: a varint header-size prefix,
+     * one varint serial type per column, then the raw column bodies.
+     */
+    public byte[] encodeRecord(List<Object> values) {
         List<Byte> header = new ArrayList<>();
         List<Byte> body = new ArrayList<>();
 
@@ -757,7 +761,7 @@ public class BTreeWriter {
      * Compares two SQLite records using SQLite's default (binary) sort order:
      * NULL &lt; INTEGER/REAL &lt; TEXT &lt; BLOB, column by column.
      */
-    private int compareRecords(byte[] a, byte[] b) {
+    public static int compareRecords(byte[] a, byte[] b) {
         return compareRecords(a, b, Integer.MAX_VALUE);
     }
 
@@ -765,7 +769,7 @@ public class BTreeWriter {
      * Compares two SQLite records using SQLite's default (binary) sort order:
      * NULL &lt; INTEGER/REAL &lt; TEXT &lt; BLOB, column by column, limited to {@code maxColumns}.
      */
-    private int compareRecords(byte[] a, byte[] b, int maxColumns) {
+    public static int compareRecords(byte[] a, byte[] b, int maxColumns) {
         SegmentReader ra = new SegmentReader(java.nio.ByteBuffer.wrap(a));
         SegmentReader rb = new SegmentReader(java.nio.ByteBuffer.wrap(b));
         int headerA = (int) ra.readVarInt();
@@ -782,7 +786,7 @@ public class BTreeWriter {
         return 0;
     }
 
-    private List<Integer> readSerialTypes(SegmentReader r, int headerSize) {
+    private static List<Integer> readSerialTypes(SegmentReader r, int headerSize) {
         List<Integer> types = new ArrayList<>();
         long headerEnd = r.getOffset() + (headerSize - 1); // minus the header-size varint itself
         while (r.getOffset() < headerEnd) {
@@ -791,7 +795,7 @@ public class BTreeWriter {
         return types;
     }
 
-    private int compareValue(int ta, int tb, SegmentReader ra, SegmentReader rb) {
+    private static int compareValue(int ta, int tb, SegmentReader ra, SegmentReader rb) {
         int ca = typeClass(ta);
         int cb = typeClass(tb);
         if (ca != cb) return Integer.compare(ca, cb);
@@ -817,17 +821,17 @@ public class BTreeWriter {
         return compareBytes(va, vb);
     }
 
-    private int typeClass(int type) {
+    private static int typeClass(int type) {
         if (type == 0) return 0;
         if (type <= 9) return 1;
         return type % 2 == 0 ? 3 : 2; // even = BLOB, odd = TEXT
     }
 
-    private boolean isInteger(int type) {
+    private static boolean isInteger(int type) {
         return type != 7;
     }
 
-    private long readInteger(SegmentReader r, int type) {
+    private static long readInteger(SegmentReader r, int type) {
         return switch (type) {
             case 1 -> r.readByteSigned();
             case 2 -> r.readShortSigned();
@@ -841,11 +845,11 @@ public class BTreeWriter {
         };
     }
 
-    private double readDouble(SegmentReader r) {
+    private static double readDouble(SegmentReader r) {
         return Double.longBitsToDouble(r.readLong());
     }
 
-    private int compareBytes(byte[] a, byte[] b) {
+    private static int compareBytes(byte[] a, byte[] b) {
         int n = Math.min(a.length, b.length);
         for (int i = 0; i < n; i++) {
             int cmp = Integer.compare(a[i] & 0xFF, b[i] & 0xFF);
@@ -854,7 +858,7 @@ public class BTreeWriter {
         return Integer.compare(a.length, b.length);
     }
 
-    private int getSerialTypeSize(int type) {
+    private static int getSerialTypeSize(int type) {
         return switch (type) {
             case 0, 8, 9 -> 0;
             case 1 -> 1;

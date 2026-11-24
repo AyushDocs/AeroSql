@@ -1,5 +1,9 @@
 package personal.projects.sqlite.commands;
 
+import personal.projects.sqlite.parser.CreateIndexStatement;
+import personal.projects.sqlite.parser.CreateTableStatement;
+import personal.projects.sqlite.parser.Statement;
+
 /**
  * Handles CREATE TABLE and CREATE INDEX statements via factory delegation.
  */
@@ -27,5 +31,16 @@ public class CreateCommand implements Command {
         } catch (Exception e) {
             return CommandResult.FAILURE.output(e.getMessage());
         }
+    }
+
+    @Override
+    public CommandResult execute(CommandContext context, Statement statement) {
+        if (statement instanceof CreateTableStatement tableStatement) {
+            return tableHandler.execute(context, tableStatement);
+        }
+        if (statement instanceof CreateIndexStatement indexStatement) {
+            return indexHandler.execute(context, indexStatement);
+        }
+        return execute(context);
     }
 }

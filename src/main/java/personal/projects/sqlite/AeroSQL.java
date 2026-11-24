@@ -3,6 +3,9 @@ package personal.projects.sqlite;
 import personal.projects.sqlite.commands.*;
 import personal.projects.sqlite.entities.Database;
 import personal.projects.sqlite.exceptions.CommandNotFound;
+import personal.projects.sqlite.parser.SqlParseException;
+import personal.projects.sqlite.parser.SqlParser;
+import personal.projects.sqlite.parser.Statement;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -30,11 +33,33 @@ public class AeroSQL implements AutoCloseable {
     public void runCommand(String inputLine) {
         if (inputLine == null || inputLine.trim().isEmpty()) return;
 
-        String[] tokens = inputLine.trim().split("\\s+");
-        String firstToken = tokens[0];
-        List<String> remainingTokens = new ArrayList<>(Arrays.asList(tokens).subList(1, tokens.length));
+        List<Statement> statements = parseStatements(inputLine);
+        if (!statements.isEmpty()) {
+            statements.forEach(this::runStatement);
+            return;
+        }
 
-        run(firstToken, remainingTokens);
+        // Fallback for non-SQL input (e.g. dot commands such as ".tables").
+        String[] tokens = inputLine.trim().split("\\s+");
+        run(tokens[0], Arrays.asList(Arrays.copyOfRange(tokens, 1, tokens.length)));
+    }
+
+    /** Parses the input line with the SQL parser; returns an empty list when it is not SQL. */
+    private List<Statement> parseStatements(String inputLine) {
+        try {
+            return SqlParser.parse(inputLine);
+        } catch (SqlParseException e) {
+            return List.of();
+        }
+    }
+
+    private void runStatement(Statement statement) {
+        CommandResult result = database.execute(statement);
+        if (result.isSuccess()) {
+            System.out.println(result.output());
+        } else {
+            System.err.println("Error: " + result.output());
+        }
     }
 
     public void run(String commandName, List<String> parameters) {

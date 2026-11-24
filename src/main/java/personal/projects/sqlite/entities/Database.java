@@ -11,7 +11,10 @@ import java.util.List;
 import java.util.Map;
 import personal.projects.sqlite.commands.Command;
 import personal.projects.sqlite.commands.CommandContext;
+import personal.projects.sqlite.commands.CommandRegistry;
 import personal.projects.sqlite.commands.CommandResult;
+import personal.projects.sqlite.exceptions.CommandNotFound;
+import personal.projects.sqlite.parser.Statement;
 import personal.projects.sqlite.utils.DatabaseHeaderParser;
 /**
  * Represents the SQLite database session.
@@ -147,6 +150,18 @@ public class Database implements AutoCloseable {
         BTreeReader reader = new BTreeReader(memoryMap, pageSize);
         BTreeWriter writer = new BTreeWriter(this);
         return command.execute(new CommandContext(this, reader, writer, parameters, new java.util.HashMap<>()));
+    }
+
+    /**
+     * Executes a {@link Statement} parsed by {@link personal.projects.sqlite.parser.SqlParser}
+     * by looking up the command registered for the statement's command name.
+     */
+    public CommandResult execute(Statement statement) {
+        Command command = CommandRegistry.getInstance().get(statement.commandName())
+                .orElseThrow(() -> new CommandNotFound("Unknown command: " + statement.commandName()));
+        BTreeReader reader = new BTreeReader(memoryMap, pageSize);
+        BTreeWriter writer = new BTreeWriter(this);
+        return command.execute(new CommandContext(this, reader, writer, List.of(), new java.util.HashMap<>()), statement);
     }
 
     /**

@@ -8,6 +8,7 @@ import java.util.regex.Pattern;
 import personal.projects.sqlite.entities.BTreeReader;
 import personal.projects.sqlite.entities.BTreeWriter;
 import personal.projects.sqlite.exceptions.TableNotFoundException;
+import personal.projects.sqlite.parser.CreateIndexStatement;
 
 /**
  * Handles CREATE INDEX statements.
@@ -53,6 +54,42 @@ public class CreateIndexHandler {
         backfillIndex(context, writer, rootPage, tableName, columns);
 
         return CommandResult.SUCCESS.output((unique ? "UNIQUE index " : "Index ") + indexName + " created on " + tableName + ".");
+    }
+
+    /**
+     * Executes a parsed {@link CreateIndexStatement} produced by
+     * {@link personal.projects.sqlite.parser.SqlParser}.
+     */
+    public CommandResult execute(CommandContext context, CreateIndexStatement statement) {
+        String tableName = statement.table();
+        List<String> columns = statement.columns();
+        if (columns.isEmpty()) {
+            return CommandResult.FAILURE.output("CREATE INDEX requires at least one column.");
+        }
+
+        requireTableExists(context.reader(), tableName);
+
+        if (indexExists(context.reader(), statement.name())) {
+            if (statement.ifNotExists()) {
+                return CommandResult.SUCCESS.output("Index " + statement.name() + " already exists (no-op).");
+            }
+            return CommandResult.FAILURE.output("Index already exists: " + statement.name());
+        }
+
+        String tableSql = findTableSql(context.reader(), tableName);
+        List<String> tableColumns = extractTableColumns(tableSql);
+        requireColumnsExist(tableColumns, columns, tableName);
+
+        BTreeWriter writer = context.writer();
+        int rootPage = writer.createIndexRoot();
+        long rowId = writer.nextRowId(1);
+        List<Object> schemaRecord = List.of("index", statement.name(), tableName, (long) rootPage, statement.toSql());
+        writer.insertRowWithId(1, rowId, schemaRecord);
+
+        backfillIndex(context, writer, rootPage, tableName, columns);
+
+        return CommandResult.SUCCESS.output((statement.unique() ? "UNIQUE index " : "Index ")
+                + statement.name() + " created on " + tableName + ".");
     }
 
     /**

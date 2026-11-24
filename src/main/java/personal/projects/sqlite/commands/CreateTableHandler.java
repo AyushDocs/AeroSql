@@ -7,6 +7,8 @@ import java.util.regex.Pattern;
 
 import personal.projects.sqlite.entities.BTreeReader;
 import personal.projects.sqlite.entities.BTreeWriter;
+import personal.projects.sqlite.parser.ColumnDef;
+import personal.projects.sqlite.parser.CreateTableStatement;
 
 public class CreateTableHandler {
 
@@ -37,6 +39,36 @@ public class CreateTableHandler {
         int rootPage = writer.createTableRoot();
         long rowId = writer.nextRowId(1);
         List<Object> schemaRecord = List.of("table", tableName, tableName, (long) rootPage, fullCommand);
+        writer.insertRowWithId(1, rowId, schemaRecord);
+        return CommandResult.SUCCESS.output("Table " + tableName + " created.");
+    }
+
+    /**
+     * Executes a parsed {@link CreateTableStatement} produced by
+     * {@link personal.projects.sqlite.parser.SqlParser}.
+     */
+    public CommandResult execute(CommandContext context, CreateTableStatement statement) {
+        String tableName = statement.name();
+        List<String> columnNames = new ArrayList<>();
+        for (ColumnDef column : statement.columns()) {
+            columnNames.add(column.name());
+        }
+        if (columnNames.isEmpty()) {
+            return CommandResult.FAILURE.output("CREATE TABLE requires at least one column.");
+        }
+
+        String existingSql = findTableSql(context.reader(), tableName);
+        if (existingSql != null) {
+            if (statement.ifNotExists()) {
+                return CommandResult.SUCCESS.output("Table " + tableName + " already exists (no-op).");
+            }
+            return CommandResult.FAILURE.output("Table already exists: " + tableName);
+        }
+
+        BTreeWriter writer = context.writer();
+        int rootPage = writer.createTableRoot();
+        long rowId = writer.nextRowId(1);
+        List<Object> schemaRecord = List.of("table", tableName, tableName, (long) rootPage, statement.toSql());
         writer.insertRowWithId(1, rowId, schemaRecord);
         return CommandResult.SUCCESS.output("Table " + tableName + " created.");
     }
