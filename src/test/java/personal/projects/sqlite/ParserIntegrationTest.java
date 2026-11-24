@@ -12,6 +12,7 @@ import org.junit.jupiter.api.io.TempDir;
 
 import personal.projects.sqlite.commands.CommandResult;
 import personal.projects.sqlite.entities.BTreeReader;
+import personal.projects.sqlite.entities.BTreeWriter;
 import personal.projects.sqlite.entities.Database;
 import personal.projects.sqlite.parser.SqlParser;
 import personal.projects.sqlite.parser.Statement;
@@ -74,12 +75,25 @@ class ParserIntegrationTest {
 
             // The index is registered in the schema b-tree.
             BTreeReader reader = new BTreeReader(db.memoryMap, db.pageSize);
-            assertTrue(reader.readTable(1).stream()
+            var indexEntry = reader.readTable(1).stream()
                     .filter(row -> "index".equals(row.columns().get(0)))
-                    .anyMatch(row -> "idx_a".equals(row.columns().get(1))));
+                    .findFirst().orElseThrow();
+            assertEquals("idx_a", indexEntry.columns().get(1));
 
             CommandResult result = exec(db, "SELECT * FROM t WHERE a = 7");
             assertTrue(result.output().contains("seven"), result.output());
+
+            // The index entry itself resolves the row id (the index-driven read path).
+            BTreeWriter writer = new BTreeWriter(db);
+            int indexRoot = (int) (long) indexEntry.columns().get(3);
+            byte[] key = writer.encodeRecord(List.of(7L));
+            List<Long> rowIds = reader.searchIndex(indexRoot, key, 1, "=");
+            assertFalse(rowIds.isEmpty(), "expected the index to resolve the row for a = 7");
+            var tableEntry = reader.readTable(1).stream()
+                    .filter(r -> "table".equals(r.columns().get(0)) && "t".equalsIgnoreCase((String) r.columns().get(1)))
+                    .findFirst().orElseThrow();
+            BTreeReader.Row row = reader.readRowById((int) (long) tableEntry.columns().get(3), rowIds.get(0));
+            assertTrue(row != null, "expected the index-resolved row to exist in the table");
         }
     }
 
