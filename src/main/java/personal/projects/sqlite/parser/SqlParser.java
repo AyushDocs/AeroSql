@@ -10,7 +10,7 @@ import java.util.Locale;
  * <p>The grammar implemented so far:
  *
  * <pre>
- *   Statement        := CreateTable | CreateIndex
+ *   Statement        := CreateTable | CreateIndex | Select
  *   CreateTable      := "CREATE" "TABLE" ["IF" "NOT" "EXISTS"] TableName "(" ColumnDef ("," ColumnDef)* ")"
  *   ColumnDef        := Identifier [TypeName] [ColumnConstraint]*
  *   ColumnConstraint := "PRIMARY" "KEY" | "NOT" "NULL" | "UNIQUE"
@@ -18,6 +18,14 @@ import java.util.Locale;
  *                     | "AUTOINCREMENT" | "FOREIGN" "KEY" ... "REFERENCES" ...
  *   CreateIndex      := "CREATE" ["UNIQUE"] "INDEX" ["IF" "NOT" "EXISTS"] IndexName
  *                     "ON" TableName "(" Identifier ("," Identifier)* ")"
+ *   Select           := "SELECT" Projection "FROM" TableName ["WHERE" OrExpr]
+ *   Projection       := ("*" | Identifier) ("," ("*" | Identifier))*
+ *   OrExpr           := AndExpr ("OR" AndExpr)*
+ *   AndExpr          := NotExpr ("AND" NotExpr)*
+ *   NotExpr          := "NOT" NotExpr | ComparisonExpr
+ *   ComparisonExpr   := Operand ("IS" ["NOT"] "NULL" | ["NOT"] "LIKE" Operand | RelOp Operand)
+ *   Operand          := Literal | Column
+ *   Literal          := NUMBER | STRING | "NULL" | ["+" | "-"] NUMBER
  * </pre>
  *
  * New statements are added by extending {@link #parseStatement()} with their
@@ -49,7 +57,170 @@ public final class SqlParser {
         if (start.isKeyword("CREATE")) {
             return parseCreate();
         }
+        if (start.isKeyword("SELECT")) {
+            return parseSelect();
+        }
         throw error("Unsupported statement starting with '" + start.text() + "'");
+    }
+
+    private SelectStatement parseSelect() {
+        expectKeyword("SELECT");
+        List<String> projection = parseProjection();
+        expectKeyword("FROM");
+        String table = expectIdent("table name");
+        Expr where = null;
+        if (atKeyword("WHERE")) {
+            expectKeyword("WHERE");
+            where = parseOrExpr();
+        }
+        return new SelectStatement(projection, table, where);
+    }
+
+    private List<String> parseProjection() {
+        List<String> projection = new ArrayList<>();
+        while (true) {
+            if (at(TokenKind.STAR)) {
+                expect(TokenKind.STAR);
+                projection.add("*");
+            } else if (peek().kind() == TokenKind.IDENT) {
+                projection.add(expectIdent("projection column"));
+            } else {
+                break;
+            }
+            if (at(TokenKind.COMMA)) {
+                expect(TokenKind.COMMA);
+            } else {
+                break;
+            }
+        }
+        if (projection.isEmpty()) {
+            throw error("SELECT requires a projection (use '*' for all columns)");
+        }
+        return projection;
+    }
+
+    private Expr parseOrExpr() {
+        Expr left = parseAndExpr();
+        while (atKeyword("OR")) {
+            expectKeyword("OR");
+            left = new OrExpr(left, parseAndExpr());
+        }
+        return left;
+    }
+
+    private Expr parseAndExpr() {
+        Expr left = parseNotExpr();
+        while (atKeyword("AND")) {
+            expectKeyword("AND");
+            left = new AndExpr(left, parseNotExpr());
+        }
+        return left;
+    }
+
+    private Expr parseNotExpr() {
+        if (atKeyword("NOT")) {
+            expectKeyword("NOT");
+            return new NotExpr(parseNotExpr());
+        }
+        return parseComparisonExpr();
+    }
+
+    private Expr parseComparisonExpr() {
+        Expr left = parseOperand(true);
+        Token t = peek();
+
+        if (t.isKeyword("IS")) {
+            expectKeyword("IS");
+            boolean negated = false;
+            if (atKeyword("NOT")) {
+                expectKeyword("NOT");
+                negated = true;
+            }
+            expectKeyword("NULL");
+            return new IsNullExpr(left, negated);
+        }
+        if (t.isKeyword("LIKE")) {
+            expectKeyword("LIKE");
+            return new LikeExpr(left, parseOperand(false), false);
+        }
+        if (t.isKeyword("NOT")) {
+            expectKeyword("NOT");
+            if (!atKeyword("LIKE")) {
+                throw error("Expected LIKE after NOT");
+            }
+            expectKeyword("LIKE");
+            return new LikeExpr(left, parseOperand(false), true);
+        }
+        if (!isComparisonOperator(t)) {
+            throw error("Expected a comparison operator ('=', '!=', '<>', '<', '<=', '>', '>=') but found '" + t.text() + "'");
+        }
+        expect(t.kind());
+        return new ComparisonExpr(left, t.text(), parseOperand(false));
+    }
+
+    private static boolean isComparisonOperator(Token t) {
+        return switch (t.kind()) {
+            case EQ, NEQ, LT, GT, LTE, GTE -> true;
+            default -> false;
+        };
+    }
+
+    private Expr parseOperand(boolean onLeft) {
+        Token t = peek();
+        if (t.is(TokenKind.STRING)) {
+            expect(TokenKind.STRING);
+            return new LiteralExpr(stringValue(t));
+        }
+        if (t.is(TokenKind.NUMBER)) {
+            expect(TokenKind.NUMBER);
+            return new LiteralExpr(numberValue(t));
+        }
+        if (t.is(TokenKind.MINUS) && at(1).is(TokenKind.NUMBER)) {
+            expect(TokenKind.MINUS);
+            return new LiteralExpr(negate(numberValue(expect(TokenKind.NUMBER))));
+        }
+        if (t.is(TokenKind.PLUS) && at(1).is(TokenKind.NUMBER)) {
+            expect(TokenKind.PLUS);
+            return new LiteralExpr(numberValue(expect(TokenKind.NUMBER)));
+        }
+        if (t.isKeyword("NULL")) {
+            expectKeyword("NULL");
+            return new LiteralExpr(null);
+        }
+        if (t.kind() == TokenKind.IDENT) {
+            expect(TokenKind.IDENT);
+            // On the left of a comparison an identifier is a column; on the right it
+            // stays a literal string (matching the legacy WHERE parser).
+            return onLeft ? new ColumnExpr(t.text()) : new LiteralExpr(t.text());
+        }
+        throw error("Expected a value or column but found '" + t.text() + "'");
+    }
+
+    /** Decodes a {@link TokenKind#NUMBER} token into a {@link Long} or {@link Double}. */
+    static Object numberValue(Token token) {
+        String text = token.text();
+        boolean decimal = text.indexOf('.') >= 0 || text.indexOf('e') >= 0 || text.indexOf('E') >= 0;
+        if (!decimal) {
+            try {
+                return Long.valueOf(text);
+            } catch (NumberFormatException ignored) {
+                // fall through to Double
+            }
+        }
+        return Double.valueOf(text);
+    }
+
+    private static Object negate(Object value) {
+        if (value instanceof Long l) {
+            return Long.valueOf(-l);
+        }
+        return Double.valueOf(-(Double) value);
+    }
+
+    /** Decodes a {@link TokenKind#STRING} token into its unquoted value. */
+    static String stringValue(Token token) {
+        String raw = token.text();
+        return raw.substring(1, raw.length() - 1).replace("''", "'");
     }
 
     private Statement parseCreate() {

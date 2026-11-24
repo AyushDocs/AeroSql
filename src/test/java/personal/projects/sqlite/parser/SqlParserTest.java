@@ -2,6 +2,7 @@ package personal.projects.sqlite.parser;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -14,15 +15,8 @@ class SqlParserTest {
     private static CreateTableStatement parseCreateTable(String sql) {
         List<Statement> statements = SqlParser.parse(sql);
         assertEquals(1, statements.size(), "expected exactly one statement");
-        assertInstanceOfType(statements.get(0));
+        assertInstanceOf(CreateTableStatement.class, statements.get(0));
         return (CreateTableStatement) statements.get(0);
-    }
-
-    private static void assertInstanceOfType(Statement statement) {
-        // Helper keeps the casts above readable.
-        org.junit.jupiter.api.Assertions.assertTrue(
-                statement instanceof CreateTableStatement || statement instanceof CreateIndexStatement,
-                "expected a CREATE statement, got: " + statement);
     }
 
     @Test
@@ -82,8 +76,8 @@ class SqlParserTest {
 
     @Test
     void throwsOnUnsupportedStatement() {
-        assertThrows(SqlParseException.class, () -> SqlParser.parse("SELECT * FROM t"));
         assertThrows(SqlParseException.class, () -> SqlParser.parse("INSERT INTO t VALUES (1)"));
+        assertThrows(SqlParseException.class, () -> SqlParser.parse("DROP TABLE t"));
     }
 
     @Test
@@ -92,5 +86,57 @@ class SqlParserTest {
         assertThrows(SqlParseException.class, () -> SqlParser.parse("CREATE TABLE (a)"));
         assertThrows(SqlParseException.class, () -> SqlParser.parse("CREATE TABLE t (a INTEGER, )"));
         assertThrows(SqlParseException.class, () -> SqlParser.parse("CREATE TABLE t (a CHECK)"));
+    }
+
+    @Test
+    void parsesSelectStar() {
+        List<Statement> statements = SqlParser.parse("SELECT * FROM t");
+        assertEquals(1, statements.size());
+        SelectStatement stmt = (SelectStatement) statements.get(0);
+        assertEquals("SELECT", stmt.commandName());
+        assertEquals(List.of("*"), stmt.projection());
+        assertTrue(stmt.isStarProjection());
+        assertEquals("t", stmt.table());
+        assertNull(stmt.where());
+    }
+
+    @Test
+    void parsesSelectProjectionAndWhere() {
+        SelectStatement stmt = (SelectStatement)
+                SqlParser.parse("SELECT a, b FROM t WHERE a = 1 AND b > 'x'").get(0);
+        assertEquals(List.of("a", "b"), stmt.projection());
+        assertEquals("t", stmt.table());
+        AndExpr and = assertInstanceOf(AndExpr.class, stmt.where());
+        assertEquals(new ComparisonExpr(new ColumnExpr("a"), "=", new LiteralExpr(1L)), and.left());
+        assertEquals(new ComparisonExpr(new ColumnExpr("b"), ">", new LiteralExpr("x")), and.right());
+    }
+
+    @Test
+    void parsesWhereOrAndNot() {
+        Expr where = ((SelectStatement) SqlParser.parse("SELECT * FROM t WHERE a <> 'x' OR b IS NULL").get(0)).where();
+        assertInstanceOf(OrExpr.class, where);
+        OrExpr or = (OrExpr) where;
+        assertEquals(new ComparisonExpr(new ColumnExpr("a"), "<>", new LiteralExpr("x")), or.left());
+        assertEquals(new IsNullExpr(new ColumnExpr("b"), false), or.right());
+
+        where = ((SelectStatement) SqlParser.parse("SELECT * FROM t WHERE NOT a = 1").get(0)).where();
+        assertEquals(new NotExpr(new ComparisonExpr(new ColumnExpr("a"), "=", new LiteralExpr(1L))), where);
+
+        where = ((SelectStatement) SqlParser.parse("SELECT * FROM t WHERE a LIKE 'a%'").get(0)).where();
+        assertEquals(new LikeExpr(new ColumnExpr("a"), new LiteralExpr("a%"), false), where);
+    }
+
+    @Test
+    void parsesWhereWithNegativeNumbers() {
+        SelectStatement stmt = (SelectStatement) SqlParser.parse("SELECT * FROM t WHERE a >= -5").get(0);
+        assertEquals(new ComparisonExpr(new ColumnExpr("a"), ">=", new LiteralExpr(-5L)), stmt.where());
+    }
+
+    @Test
+    void throwsOnMalformedSelect() {
+        assertThrows(SqlParseException.class, () -> SqlParser.parse("SELECT FROM t"));
+        assertThrows(SqlParseException.class, () -> SqlParser.parse("SELECT a FROM"));
+        assertThrows(SqlParseException.class, () -> SqlParser.parse("SELECT a FROM t WHERE"));
+        assertThrows(SqlParseException.class, () -> SqlParser.parse("SELECT a FROM t WHERE = 1"));
     }
 }
