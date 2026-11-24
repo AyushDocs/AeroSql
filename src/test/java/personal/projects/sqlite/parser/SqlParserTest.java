@@ -7,6 +7,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.util.Arrays;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 
@@ -76,7 +77,6 @@ class SqlParserTest {
 
     @Test
     void throwsOnUnsupportedStatement() {
-        assertThrows(SqlParseException.class, () -> SqlParser.parse("INSERT INTO t VALUES (1)"));
         assertThrows(SqlParseException.class, () -> SqlParser.parse("DROP TABLE t"));
     }
 
@@ -138,5 +138,38 @@ class SqlParserTest {
         assertThrows(SqlParseException.class, () -> SqlParser.parse("SELECT a FROM"));
         assertThrows(SqlParseException.class, () -> SqlParser.parse("SELECT a FROM t WHERE"));
         assertThrows(SqlParseException.class, () -> SqlParser.parse("SELECT a FROM t WHERE = 1"));
+    }
+
+    @Test
+    void parsesInsert() {
+        List<Statement> statements = SqlParser.parse("INSERT INTO t VALUES (1, 'x', NULL)");
+        assertEquals(1, statements.size());
+        InsertStatement stmt = (InsertStatement) statements.get(0);
+        assertEquals("INSERT", stmt.commandName());
+        assertEquals("t", stmt.table());
+        assertEquals(List.of(), stmt.columns());
+        assertEquals(Arrays.asList(1L, "x", null), stmt.values());
+    }
+
+    @Test
+    void parsesInsertWithColumnList() {
+        InsertStatement stmt = (InsertStatement) SqlParser.parse("INSERT INTO t (a, b) VALUES (2, 3.5)").get(0);
+        assertEquals("t", stmt.table());
+        assertEquals(List.of("a", "b"), stmt.columns());
+        assertEquals(Arrays.asList(2L, 3.5), stmt.values());
+    }
+
+    @Test
+    void parsesInsertWithSignedValues() {
+        InsertStatement stmt = (InsertStatement) SqlParser.parse("INSERT INTO t VALUES (-1, +2.5)").get(0);
+        assertEquals(Arrays.asList(-1L, 2.5), stmt.values());
+    }
+
+    @Test
+    void throwsOnMalformedInsert() {
+        assertThrows(SqlParseException.class, () -> SqlParser.parse("INSERT INTO t"));
+        assertThrows(SqlParseException.class, () -> SqlParser.parse("INSERT INTO t VALUES"));
+        assertThrows(SqlParseException.class, () -> SqlParser.parse("INSERT INTO t VALUES (1,)"));
+        assertThrows(SqlParseException.class, () -> SqlParser.parse("INSERT INTO t (a) VALUES ('unterminated"));
     }
 }

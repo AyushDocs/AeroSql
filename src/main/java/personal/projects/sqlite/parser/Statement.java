@@ -7,7 +7,8 @@ package personal.projects.sqlite.parser;
  * the registered command name, so the engine can look up the execution path
  * (e.g. {@code "CREATE"}, {@code "SELECT"}).
  */
-public sealed interface Statement permits CreateTableStatement, CreateIndexStatement, SelectStatement {
+public sealed interface Statement
+        permits CreateTableStatement, CreateIndexStatement, SelectStatement, InsertStatement {
 
     /** The name of the command this statement dispatches to, e.g. {@code "CREATE"}. */
     String commandName();

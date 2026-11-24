@@ -10,7 +10,7 @@ import java.util.Locale;
  * <p>The grammar implemented so far:
  *
  * <pre>
- *   Statement        := CreateTable | CreateIndex | Select
+ *   Statement        := CreateTable | CreateIndex | Select | Insert
  *   CreateTable      := "CREATE" "TABLE" ["IF" "NOT" "EXISTS"] TableName "(" ColumnDef ("," ColumnDef)* ")"
  *   ColumnDef        := Identifier [TypeName] [ColumnConstraint]*
  *   ColumnConstraint := "PRIMARY" "KEY" | "NOT" "NULL" | "UNIQUE"
@@ -19,7 +19,10 @@ import java.util.Locale;
  *   CreateIndex      := "CREATE" ["UNIQUE"] "INDEX" ["IF" "NOT" "EXISTS"] IndexName
  *                     "ON" TableName "(" Identifier ("," Identifier)* ")"
  *   Select           := "SELECT" Projection "FROM" TableName ["WHERE" OrExpr]
+ *   Insert           := "INSERT" "INTO" TableName ["(" Identifier ("," Identifier)* ")"]
+ *                        "VALUES" "(" Value ("," Value)* ")"
  *   Projection       := ("*" | Identifier) ("," ("*" | Identifier))*
+ *   Value            := NUMBER | STRING | "NULL" | ["+" | "-"] NUMBER
  *   OrExpr           := AndExpr ("OR" AndExpr)*
  *   AndExpr          := NotExpr ("AND" NotExpr)*
  *   NotExpr          := "NOT" NotExpr | ComparisonExpr
@@ -60,7 +63,61 @@ public final class SqlParser {
         if (start.isKeyword("SELECT")) {
             return parseSelect();
         }
+        if (start.isKeyword("INSERT")) {
+            return parseInsert();
+        }
         throw error("Unsupported statement starting with '" + start.text() + "'");
+    }
+
+    private InsertStatement parseInsert() {
+        expectKeyword("INSERT");
+        expectKeyword("INTO");
+        String table = expectIdent("table name");
+        List<String> columns = new ArrayList<>();
+        if (at(TokenKind.LPAREN)) {
+            expect(TokenKind.LPAREN);
+            columns.add(expectIdent("column name"));
+            while (at(TokenKind.COMMA)) {
+                expect(TokenKind.COMMA);
+                columns.add(expectIdent("column name"));
+            }
+            expect(TokenKind.RPAREN);
+        }
+        expectKeyword("VALUES");
+        expect(TokenKind.LPAREN);
+        List<Object> values = new ArrayList<>();
+        values.add(parseValue());
+        while (at(TokenKind.COMMA)) {
+            expect(TokenKind.COMMA);
+            values.add(parseValue());
+        }
+        expect(TokenKind.RPAREN);
+        return new InsertStatement(table, columns, values);
+    }
+
+    private Object parseValue() {
+        Token t = peek();
+        if (t.is(TokenKind.STRING)) {
+            expect(TokenKind.STRING);
+            return stringValue(t);
+        }
+        if (t.is(TokenKind.NUMBER)) {
+            expect(TokenKind.NUMBER);
+            return numberValue(t);
+        }
+        if (t.is(TokenKind.MINUS) && at(1).is(TokenKind.NUMBER)) {
+            expect(TokenKind.MINUS);
+            return negate(numberValue(expect(TokenKind.NUMBER)));
+        }
+        if (t.is(TokenKind.PLUS) && at(1).is(TokenKind.NUMBER)) {
+            expect(TokenKind.PLUS);
+            return numberValue(expect(TokenKind.NUMBER));
+        }
+        if (t.isKeyword("NULL")) {
+            expectKeyword("NULL");
+            return null;
+        }
+        throw error("Expected a value but found '" + t.text() + "'");
     }
 
     private SelectStatement parseSelect() {
