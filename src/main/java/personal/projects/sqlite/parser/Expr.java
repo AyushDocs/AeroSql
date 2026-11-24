@@ -16,32 +16,31 @@ package personal.projects.sqlite.parser;
  *   RelOp        := "=" | "!=" | "<>" | "<" | "<=" | ">" | ">="
  * </pre>
  *
- * <p>Node types are package-private; {@link Expr} is the public surface.
+ * <p>Node types are nested records: {@code Expr.ColumnExpr}, {@code Expr.LiteralExpr}, etc.
  */
-public sealed interface Expr
-        permits ColumnExpr, LiteralExpr, ComparisonExpr, AndExpr, OrExpr, NotExpr, LikeExpr, IsNullExpr {
+public interface Expr {
+
+    /** A column reference by name (or {@code rowid}). */
+    record ColumnExpr(String name) implements Expr {}
+
+    /** A literal value: {@link String}, {@link Long}, {@link Double} or {@code null} for SQL NULL. */
+    record LiteralExpr(Object value) implements Expr {}
+
+    /** A comparison between two operands: {@code left op right}. */
+    record ComparisonExpr(Expr left, String operator, Expr right) implements Expr {}
+
+    /** Boolean conjunction of two expressions. */
+    record AndExpr(Expr left, Expr right) implements Expr {}
+
+    /** Boolean disjunction of two expressions. */
+    record OrExpr(Expr left, Expr right) implements Expr {}
+
+    /** Negation of an expression. */
+    record NotExpr(Expr inner) implements Expr {}
+
+    /** A {@code LIKE} test, optionally negated. */
+    record LikeExpr(Expr value, Expr pattern, boolean negated) implements Expr {}
+
+    /** An {@code IS [NOT] NULL} test. */
+    record IsNullExpr(Expr value, boolean negated) implements Expr {}
 }
-
-/** A column reference by name. */
-record ColumnExpr(String name) implements Expr {}
-
-/** A literal value: {@link String}, {@link Long}, {@link Double} or {@code null} for SQL NULL. */
-record LiteralExpr(Object value) implements Expr {}
-
-/** A comparison between two operands: {@code left op right}. */
-record ComparisonExpr(Expr left, String operator, Expr right) implements Expr {}
-
-/** Boolean conjunction of two expressions. */
-record AndExpr(Expr left, Expr right) implements Expr {}
-
-/** Boolean disjunction of two expressions. */
-record OrExpr(Expr left, Expr right) implements Expr {}
-
-/** Negation of an expression. */
-record NotExpr(Expr inner) implements Expr {}
-
-/** A {@code LIKE} test, optionally negated. */
-record LikeExpr(Expr value, Expr pattern, boolean negated) implements Expr {}
-
-/** An {@code IS [NOT] NULL} test. */
-record IsNullExpr(Expr value, boolean negated) implements Expr {}

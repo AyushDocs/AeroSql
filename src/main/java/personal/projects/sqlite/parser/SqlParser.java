@@ -3,6 +3,14 @@ package personal.projects.sqlite.parser;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import static personal.projects.sqlite.parser.Expr.AndExpr;
+import static personal.projects.sqlite.parser.Expr.ColumnExpr;
+import static personal.projects.sqlite.parser.Expr.ComparisonExpr;
+import static personal.projects.sqlite.parser.Expr.IsNullExpr;
+import static personal.projects.sqlite.parser.Expr.LikeExpr;
+import static personal.projects.sqlite.parser.Expr.LiteralExpr;
+import static personal.projects.sqlite.parser.Expr.NotExpr;
+import static personal.projects.sqlite.parser.Expr.OrExpr;
 
 /**
  * Recursive-descent parser for SQLite statements, derived from a context-free grammar.

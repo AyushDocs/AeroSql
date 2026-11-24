@@ -9,6 +9,14 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.Arrays;
 import java.util.List;
+import personal.projects.sqlite.parser.Expr.AndExpr;
+import personal.projects.sqlite.parser.Expr.ColumnExpr;
+import personal.projects.sqlite.parser.Expr.ComparisonExpr;
+import personal.projects.sqlite.parser.Expr.IsNullExpr;
+import personal.projects.sqlite.parser.Expr.LikeExpr;
+import personal.projects.sqlite.parser.Expr.LiteralExpr;
+import personal.projects.sqlite.parser.Expr.NotExpr;
+import personal.projects.sqlite.parser.Expr.OrExpr;
 import org.junit.jupiter.api.Test;
 
 class SqlParserTest {
