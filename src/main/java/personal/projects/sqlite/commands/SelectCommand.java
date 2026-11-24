@@ -8,6 +8,7 @@ import java.util.regex.Pattern;
 
 import personal.projects.sqlite.entities.BTreeReader;
 import personal.projects.sqlite.exceptions.TableNotFoundException;
+import personal.projects.sqlite.parser.ExprVisitor;
 import personal.projects.sqlite.parser.Expr;
 import personal.projects.sqlite.parser.Expr.AndExpr;
 import personal.projects.sqlite.parser.Expr.ColumnExpr;
@@ -225,39 +226,86 @@ public class SelectCommand implements Command {
         return "rowid".equalsIgnoreCase(name);
     }
 
-    /** Evaluates a parsed WHERE expression against one row. */
-    private static boolean evalWhere(Expr expr, long rowId, List<Object> columns, List<String> tableColumns) {
-        return switch (expr) {
-            case null -> true;
-            case ComparisonExpr cmp -> compareOperands(
-                    evalOperand(cmp.left(), rowId, columns, tableColumns),
-                    evalOperand(cmp.right(), rowId, columns, tableColumns),
-                    cmp.operator());
-            case AndExpr and -> evalWhere(and.left(), rowId, columns, tableColumns)
-                    && evalWhere(and.right(), rowId, columns, tableColumns);
-            case OrExpr or -> evalWhere(or.left(), rowId, columns, tableColumns)
-                    || evalWhere(or.right(), rowId, columns, tableColumns);
-            case NotExpr not -> !evalWhere(not.inner(), rowId, columns, tableColumns);
-            case LikeExpr like -> {
-                Object value = evalOperand(like.value(), rowId, columns, tableColumns);
-                Object pattern = evalOperand(like.pattern(), rowId, columns, tableColumns);
-                boolean matched = value != null && pattern != null && like(value.toString(), pattern.toString());
-                yield like.negated() ? !matched : matched;
-            }
-            case IsNullExpr isNull -> {
-                boolean valueIsNull = evalOperand(isNull.value(), rowId, columns, tableColumns) == null;
-                yield isNull.negated() ? !valueIsNull : valueIsNull;
-            }
-            default -> throw new IllegalArgumentException("Unsupported expression: " + expr);
-        };
+    /** Evaluates a parsed WHERE expression against one row, using the {@link ExprVisitor} pattern. */
+    private static boolean evalWhere(Expr where, long rowId, List<Object> columns, List<String> tableColumns) {
+        return where == null ? true : where.accept(new WhereEvaluator(rowId, columns, tableColumns));
     }
 
-    private static Object evalOperand(Expr expr, long rowId, List<Object> columns, List<String> tableColumns) {
-        return switch (expr) {
-            case LiteralExpr literal -> literal.value();
-            case ColumnExpr column -> columnValue(column.name(), rowId, columns, tableColumns);
-            default -> throw new IllegalArgumentException("Unsupported expression: " + expr);
-        };
+    /** Where-clause evaluator: walks the parsed AST via double dispatch. */
+    private static final class WhereEvaluator implements ExprVisitor<Boolean> {
+        private final OperandEvaluator operands;
+
+        WhereEvaluator(long rowId, List<Object> columns, List<String> tableColumns) {
+            this.operands = new OperandEvaluator(rowId, columns, tableColumns);
+        }
+
+        @Override
+        public Boolean visit(Expr.ColumnExpr node) {
+            return node.accept(operands) != null;
+        }
+
+        @Override
+        public Boolean visit(Expr.LiteralExpr node) {
+            return node.value() != null;
+        }
+
+        @Override
+        public Boolean visit(Expr.ComparisonExpr node) {
+            return compareOperands(
+                    node.left().accept(operands), node.right().accept(operands), node.operator());
+        }
+
+        @Override
+        public Boolean visit(Expr.AndExpr node) {
+            return node.left().accept(this) && node.right().accept(this);
+        }
+
+        @Override
+        public Boolean visit(Expr.OrExpr node) {
+            return node.left().accept(this) || node.right().accept(this);
+        }
+
+        @Override
+        public Boolean visit(Expr.NotExpr node) {
+            return !node.inner().accept(this);
+        }
+
+        @Override
+        public Boolean visit(Expr.LikeExpr node) {
+            Object value = node.value().accept(operands);
+            Object pattern = node.pattern().accept(operands);
+            boolean matched = value != null && pattern != null && like(value.toString(), pattern.toString());
+            return node.negated() ? !matched : matched;
+        }
+
+        @Override
+        public Boolean visit(Expr.IsNullExpr node) {
+            boolean valueIsNull = node.value().accept(operands) == null;
+            return node.negated() ? !valueIsNull : valueIsNull;
+        }
+    }
+
+    /** Operand evaluator: resolves columns against the table columns and returns literals as-is. */
+    private static final class OperandEvaluator implements ExprVisitor<Object> {
+        private final long rowId;
+        private final List<Object> columns;
+        private final List<String> tableColumns;
+
+        OperandEvaluator(long rowId, List<Object> columns, List<String> tableColumns) {
+            this.rowId = rowId;
+            this.columns = columns;
+            this.tableColumns = tableColumns;
+        }
+
+        @Override
+        public Object visit(Expr.ColumnExpr node) {
+            return columnValue(node.name(), rowId, columns, tableColumns);
+        }
+
+        @Override
+        public Object visit(Expr.LiteralExpr node) {
+            return node.value();
+        }
     }
 
     private static Object columnValue(String name, long rowId, List<Object> columns, List<String> tableColumns) {

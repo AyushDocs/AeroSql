@@ -174,6 +174,24 @@ class SqlParserTest {
     }
 
     @Test
+    void selectStatementBuilder() {
+        Expr where = new ComparisonExpr(new ColumnExpr("a"), "=", new LiteralExpr(1L));
+        SelectStatement stmt = SelectStatement.builder()
+                .projection(List.of("a", "b"))
+                .table("t")
+                .where(where)
+                .build();
+        assertEquals(List.of("a", "b"), stmt.projection());
+        assertEquals("t", stmt.table());
+        assertEquals(where, stmt.where());
+        assertEquals("SELECT", stmt.commandName());
+
+        SelectStatement star = SelectStatement.builder().table("t").build();
+        assertEquals(List.of(), star.projection());
+        assertTrue(star.isStarProjection() == false);
+    }
+
+    @Test
     void throwsOnMalformedInsert() {
         assertThrows(SqlParseException.class, () -> SqlParser.parse("INSERT INTO t"));
         assertThrows(SqlParseException.class, () -> SqlParser.parse("INSERT INTO t VALUES"));
