@@ -1,5 +1,7 @@
 package personal.projects.sqlite.parser;
 
+import java.util.List;
+
 /**
  * Expression nodes of the WHERE clause of a {@link SelectStatement}.
  *
@@ -10,6 +12,8 @@ package personal.projects.sqlite.parser;
  *   AndExpr      := NotExpr ("AND" NotExpr)*
  *   NotExpr      := "NOT" NotExpr | ComparisonExpr
  *   ComparisonExpr := Operand ("IS" ["NOT"] "NULL" | ["NOT"] "LIKE" Operand
+ *                     | ["NOT"] "IN" "(" Operand ("," Operand)* ")"
+ *                     | ["NOT"] "BETWEEN" Operand "AND" Operand
  *                     | RelOp Operand)
  *   Operand      := Literal | Column
  *   Literal      := STRING | NUMBER | "NULL"
@@ -82,6 +86,26 @@ public interface Expr {
 
     /** An {@code IS [NOT] NULL} test. */
     record IsNullExpr(Expr value, boolean negated) implements Expr {
+        @Override
+        public <R> R accept(ExprVisitor<R> visitor) {
+            return visitor.visit(this);
+        }
+    }
+
+    /** An {@code [NOT] IN (item, ...)} membership test. */
+    record InExpr(Expr value, List<Expr> items, boolean negated) implements Expr {
+        public InExpr {
+            items = items == null ? List.of() : List.copyOf(items);
+        }
+
+        @Override
+        public <R> R accept(ExprVisitor<R> visitor) {
+            return visitor.visit(this);
+        }
+    }
+
+    /** An {@code [NOT] BETWEEN low AND high} range test. */
+    record BetweenExpr(Expr value, Expr low, Expr high, boolean negated) implements Expr {
         @Override
         public <R> R accept(ExprVisitor<R> visitor) {
             return visitor.visit(this);

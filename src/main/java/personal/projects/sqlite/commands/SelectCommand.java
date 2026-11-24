@@ -2,7 +2,9 @@ package personal.projects.sqlite.commands;
 
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 
 import personal.projects.sqlite.entities.BTreeReader;
 import personal.projects.sqlite.parser.Expr;
@@ -74,18 +76,21 @@ public class SelectCommand implements Command {
             dataRows = context.reader().readTable(rootPage);
         }
 
-        // Filter, then ORDER BY and apply the OFFSET/LIMIT window.
+        // Filter, deduplicate (DISTINCT), then ORDER BY and apply the OFFSET/LIMIT window.
         List<BTreeReader.Row> matched = new ArrayList<>();
         for (BTreeReader.Row row : dataRows) {
             if (ExprEvaluator.matches(where, row.rowId(), row.columns(), tableColumns)) {
                 matched.add(row);
             }
         }
-        sortRows(matched, select.orderBy(), tableColumns);
-        List<BTreeReader.Row> window = applyWindow(matched, select.offset(), select.limit());
 
         boolean allColumns = select.isStarProjection();
         List<Integer> columnIndexes = allColumns ? null : resolveProjection(select.projection(), tableColumns);
+        if (select.distinct()) {
+            matched = distinctRows(matched, columnIndexes, allColumns);
+        }
+        sortRows(matched, select.orderBy(), tableColumns);
+        List<BTreeReader.Row> window = applyWindow(matched, select.offset(), select.limit());
 
         List<String> headers = new ArrayList<>();
         if (allColumns) {
@@ -97,23 +102,44 @@ public class SelectCommand implements Command {
 
         ConsoleTable table = new ConsoleTable(headers);
         for (BTreeReader.Row row : window) {
-            List<Object> displayCols = new ArrayList<>();
-            if (allColumns) {
-                displayCols.add(row.rowId());
-                displayCols.addAll(row.columns());
-            } else {
-                for (int idx : columnIndexes) {
-                    displayCols.add(idx < 0 ? row.rowId()
-                            : idx < row.columns().size() ? row.columns().get(idx) : null);
-                }
-            }
-            table.addRow(displayCols);
+            table.addRow(projectKey(row, columnIndexes, allColumns));
         }
 
         if (window.isEmpty()) {
             return CommandResult.SUCCESS.output("Empty set.");
         }
         return CommandResult.SUCCESS.output(table.format());
+    }
+
+    /** Keeps the first row of each group of rows that project to identical values (SELECT DISTINCT). */
+    private static List<BTreeReader.Row> distinctRows(List<BTreeReader.Row> rows,
+                                                      List<Integer> columnIndexes, boolean allColumns) {
+        Set<List<Object>> seen = new HashSet<>();
+        List<BTreeReader.Row> unique = new ArrayList<>();
+        for (BTreeReader.Row row : rows) {
+            if (seen.add(projectKey(row, columnIndexes, allColumns))) {
+                unique.add(row);
+            }
+        }
+        return unique;
+    }
+
+    /**
+     * The displayed (and DISTINCT-compared) values of a row: rowid plus every column for
+     * {@code SELECT *}, otherwise the projected columns ({@code idx < 0} is the rowid sentinel).
+     */
+    private static List<Object> projectKey(BTreeReader.Row row, List<Integer> columnIndexes, boolean allColumns) {
+        List<Object> key = new ArrayList<>();
+        if (allColumns) {
+            key.add(row.rowId());
+            key.addAll(row.columns());
+            return key;
+        }
+        for (int idx : columnIndexes) {
+            key.add(idx < 0 ? row.rowId()
+                    : idx < row.columns().size() ? row.columns().get(idx) : null);
+        }
+        return key;
     }
 
     /** Sorts rows by the ORDER BY keys (stable, multi-key, NULLs first ascending, like SQLite). */

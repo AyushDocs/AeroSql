@@ -177,6 +177,53 @@ class ParserIntegrationTest {
     }
 
     @Test
+    void distinctInAndBetween() throws IOException {
+        try (Database db = openDb()) {
+            exec(db, "CREATE TABLE t (a INTEGER, b TEXT)");
+            exec(db, "INSERT INTO t VALUES (1, 'x'), (2, 'x'), (3, 'y'), (4, 'z'), (5, NULL)");
+
+            // DISTINCT collapses the two 'x' rows to one.
+            CommandResult distinct = exec(db, "SELECT DISTINCT b FROM t");
+            String out = plain(distinct.output());
+            assertEquals(1, countOccurrences(out, "x"), out);
+            assertTrue(out.contains("y") && out.contains("z"), out);
+
+            // IN / NOT IN on the projected column.
+            out = plain(exec(db, "SELECT a FROM t WHERE a IN (2, 4)").output());
+            assertTrue(out.contains("2") && out.contains("4"), out);
+            assertFalse(out.contains("1") && out.contains("3"), out);
+
+            out = plain(exec(db, "SELECT a FROM t WHERE a NOT IN (2, 4)").output());
+            assertTrue(out.contains("1") && out.contains("3") && out.contains("5"), out);
+            assertFalse(out.contains("2") || out.contains("4"), out);
+
+            // A NULL in the IN list never matches rows outside the list (SQL three-valued logic).
+            out = plain(exec(db, "SELECT a FROM t WHERE a IN (2, NULL)").output());
+            assertTrue(out.contains("2"), out);
+            assertFalse(out.contains("1"), out);
+
+            // BETWEEN / NOT BETWEEN.
+            out = plain(exec(db, "SELECT a FROM t WHERE a BETWEEN 2 AND 4").output());
+            assertTrue(out.contains("2") && out.contains("3") && out.contains("4"), out);
+            assertFalse(out.contains("1") || out.contains("5"), out);
+
+            out = plain(exec(db, "SELECT a FROM t WHERE a NOT BETWEEN 2 AND 4").output());
+            assertTrue(out.contains("1") && out.contains("5"), out);
+            assertFalse(out.contains("2") || out.contains("3") || out.contains("4"), out);
+        }
+    }
+
+    private static int countOccurrences(String haystack, String needle) {
+        int count = 0;
+        int idx = 0;
+        while ((idx = haystack.indexOf(needle, idx)) >= 0) {
+            count++;
+            idx += needle.length();
+        }
+        return count;
+    }
+
+    @Test
     void updateRowsWithWhere() throws IOException {
         try (Database db = openDb()) {
             exec(db, "CREATE TABLE t (a INTEGER, b TEXT)");

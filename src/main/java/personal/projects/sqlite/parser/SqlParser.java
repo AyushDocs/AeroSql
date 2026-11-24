@@ -4,8 +4,10 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import static personal.projects.sqlite.parser.Expr.AndExpr;
+import static personal.projects.sqlite.parser.Expr.BetweenExpr;
 import static personal.projects.sqlite.parser.Expr.ColumnExpr;
 import static personal.projects.sqlite.parser.Expr.ComparisonExpr;
+import static personal.projects.sqlite.parser.Expr.InExpr;
 import static personal.projects.sqlite.parser.Expr.IsNullExpr;
 import static personal.projects.sqlite.parser.Expr.LikeExpr;
 import static personal.projects.sqlite.parser.Expr.LiteralExpr;
@@ -26,7 +28,7 @@ import static personal.projects.sqlite.parser.Expr.OrExpr;
  *                     | "AUTOINCREMENT" | "FOREIGN" "KEY" ... "REFERENCES" ...
  *   CreateIndex      := "CREATE" ["UNIQUE"] "INDEX" ["IF" "NOT" "EXISTS"] IndexName
  *                     "ON" TableName "(" Identifier ("," Identifier)* ")"
- *   Select           := "SELECT" Projection "FROM" TableName ["WHERE" OrExpr]
+ *   Select           := "SELECT" ["DISTINCT"] Projection "FROM" TableName ["WHERE" OrExpr]
  *                        ["ORDER" "BY" OrderItem ("," OrderItem)*]
  *                        ["LIMIT" Integer ["OFFSET" Integer | "," Integer]]
  *   OrderItem        := Identifier ["ASC" | "DESC"]
@@ -42,7 +44,9 @@ import static personal.projects.sqlite.parser.Expr.OrExpr;
  *   OrExpr           := AndExpr ("OR" AndExpr)*
  *   AndExpr          := NotExpr ("AND" NotExpr)*
  *   NotExpr          := "NOT" NotExpr | ComparisonExpr
- *   ComparisonExpr   := Operand ("IS" ["NOT"] "NULL" | ["NOT"] "LIKE" Operand | RelOp Operand)
+ *   ComparisonExpr   := Operand ("IS" ["NOT"] "NULL" | ["NOT"] "LIKE" Operand
+ *                       | ["NOT"] "IN" "(" Operand ("," Operand)* ")"
+ *                       | ["NOT"] "BETWEEN" Operand "AND" Operand | RelOp Operand)
  *   Operand          := Literal | Column
  *   Literal          := NUMBER | STRING | "NULL" | ["+" | "-"] NUMBER
  * </pre>
@@ -213,6 +217,11 @@ public final class SqlParser {
 
     private SelectStatement parseSelect() {
         expectKeyword("SELECT");
+        boolean distinct = false;
+        if (atKeyword("DISTINCT")) {
+            expectKeyword("DISTINCT");
+            distinct = true;
+        }
         List<String> projection = parseProjection();
         expectKeyword("FROM");
         String table = expectIdent("table name");
@@ -237,7 +246,7 @@ public final class SqlParser {
                 limit = parseLimitValue();
             }
         }
-        return new SelectStatement(projection, table, where, orderBy, limit, offset);
+        return new SelectStatement(projection, table, where, distinct, orderBy, limit, offset);
     }
 
     private List<SelectStatement.OrderItem> parseOptionalOrderBy() {
@@ -349,19 +358,55 @@ public final class SqlParser {
             expectKeyword("LIKE");
             return new LikeExpr(left, parseOperand(false), false);
         }
+        if (t.isKeyword("IN")) {
+            expectKeyword("IN");
+            return new InExpr(left, parseInList(), false);
+        }
+        if (t.isKeyword("BETWEEN")) {
+            return parseBetween(left, false);
+        }
         if (t.isKeyword("NOT")) {
             expectKeyword("NOT");
-            if (!atKeyword("LIKE")) {
-                throw error("Expected LIKE after NOT");
+            if (atKeyword("LIKE")) {
+                expectKeyword("LIKE");
+                return new LikeExpr(left, parseOperand(false), true);
             }
-            expectKeyword("LIKE");
-            return new LikeExpr(left, parseOperand(false), true);
+            if (atKeyword("IN")) {
+                expectKeyword("IN");
+                return new InExpr(left, parseInList(), true);
+            }
+            if (atKeyword("BETWEEN")) {
+                return parseBetween(left, true);
+            }
+            throw error("Expected LIKE, IN or BETWEEN after NOT");
         }
         if (!isComparisonOperator(t)) {
             throw error("Expected a comparison operator ('=', '!=', '<>', '<', '<=', '>', '>=') but found '" + t.text() + "'");
         }
         expect(t.kind());
         return new ComparisonExpr(left, t.text(), parseOperand(false));
+    }
+
+    /** Parses the {@code (item, ...)} list of an {@code IN} test. */
+    private List<Expr> parseInList() {
+        expect(TokenKind.LPAREN);
+        List<Expr> items = new ArrayList<>();
+        items.add(parseOperand(true));
+        while (at(TokenKind.COMMA)) {
+            expect(TokenKind.COMMA);
+            items.add(parseOperand(true));
+        }
+        expect(TokenKind.RPAREN);
+        return items;
+    }
+
+    /** Parses {@code BETWEEN low AND high} (the BETWEEN keyword itself is still pending). */
+    private Expr parseBetween(Expr value, boolean negated) {
+        expectKeyword("BETWEEN");
+        Expr low = parseOperand(true);
+        expectKeyword("AND");
+        Expr high = parseOperand(true);
+        return new BetweenExpr(value, low, high, negated);
     }
 
     private static boolean isComparisonOperator(Token t) {

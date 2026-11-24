@@ -47,4 +47,14 @@ public interface ExprVisitor<R> {
     default R visit(Expr.IsNullExpr node) {
         throw new UnsupportedOperationException("Not an operand or unsupported: " + node);
     }
+
+    /** Visits a {@link Expr.InExpr}. */
+    default R visit(Expr.InExpr node) {
+        throw new UnsupportedOperationException("Not an operand or unsupported: " + node);
+    }
+
+    /** Visits a {@link Expr.BetweenExpr}. */
+    default R visit(Expr.BetweenExpr node) {
+        throw new UnsupportedOperationException("Not an operand or unsupported: " + node);
+    }
 }

@@ -263,6 +263,52 @@ class SqlParserTest {
     }
 
     @Test
+    void parsesDistinctProjection() {
+        SelectStatement stmt = (SelectStatement) SqlParser.parse("SELECT DISTINCT b FROM t").get(0);
+        assertTrue(stmt.distinct());
+        assertEquals(List.of("b"), stmt.projection());
+        assertFalse(((SelectStatement) SqlParser.parse("SELECT b FROM t").get(0)).distinct());
+    }
+
+    @Test
+    void parsesInAndBetween() {
+        SelectStatement in = (SelectStatement) SqlParser.parse("SELECT * FROM t WHERE a IN (1, 2, 'x')").get(0);
+        Expr.InExpr inExpr = assertInstanceOf(Expr.InExpr.class, in.where());
+        assertEquals(3, inExpr.items().size());
+        assertFalse(inExpr.negated());
+        assertEquals(1L, ((Expr.LiteralExpr) inExpr.items().get(0)).value());
+
+        SelectStatement notIn = (SelectStatement) SqlParser.parse("SELECT * FROM t WHERE a NOT IN (1)").get(0);
+        assertTrue(assertInstanceOf(Expr.InExpr.class, notIn.where()).negated());
+
+        SelectStatement between = (SelectStatement) SqlParser.parse("SELECT * FROM t WHERE a BETWEEN 1 AND 5").get(0);
+        Expr.BetweenExpr b = assertInstanceOf(Expr.BetweenExpr.class, between.where());
+        assertEquals(1L, ((Expr.LiteralExpr) b.low()).value());
+        assertEquals(5L, ((Expr.LiteralExpr) b.high()).value());
+        assertFalse(b.negated());
+
+        SelectStatement notBetween = (SelectStatement) SqlParser.parse("SELECT * FROM t WHERE a NOT BETWEEN 1 AND 5").get(0);
+        assertTrue(assertInstanceOf(Expr.BetweenExpr.class, notBetween.where()).negated());
+
+        // BETWEEN bounds may be column references.
+        SelectStatement cols = (SelectStatement) SqlParser.parse("SELECT * FROM t WHERE a BETWEEN b AND c").get(0);
+        Expr.BetweenExpr cb = assertInstanceOf(Expr.BetweenExpr.class, cols.where());
+        assertEquals(new ColumnExpr("b"), cb.low());
+        assertEquals(new ColumnExpr("c"), cb.high());
+    }
+
+    @Test
+    void throwsOnMalformedInBetweenDistinct() {
+        assertThrows(SqlParseException.class, () -> SqlParser.parse("SELECT * FROM t WHERE a IN"));
+        assertThrows(SqlParseException.class, () -> SqlParser.parse("SELECT * FROM t WHERE a IN ()"));
+        assertThrows(SqlParseException.class, () -> SqlParser.parse("SELECT * FROM t WHERE a IN (1,"));
+        assertThrows(SqlParseException.class, () -> SqlParser.parse("SELECT * FROM t WHERE a BETWEEN 1"));
+        assertThrows(SqlParseException.class, () -> SqlParser.parse("SELECT * FROM t WHERE a BETWEEN 1 OR 2"));
+        assertThrows(SqlParseException.class, () -> SqlParser.parse("SELECT * FROM t WHERE a NOT FOO"));
+        assertThrows(SqlParseException.class, () -> SqlParser.parse("SELECT DISTINCT"));
+    }
+
+    @Test
     void parsesUpdate() {
         List<Statement> statements = SqlParser.parse("UPDATE t SET a = 1, b = 'x' WHERE a > 0");
         assertEquals(1, statements.size());

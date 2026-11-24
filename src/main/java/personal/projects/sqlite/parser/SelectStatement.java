@@ -10,11 +10,12 @@ import java.util.Objects;
  *                   for "all columns"
  * @param table      the table to select from (required by the grammar)
  * @param where      the optional {@code WHERE} expression tree, {@code null} when absent
+ * @param distinct   true for {@code SELECT DISTINCT}: only distinct result rows are returned
  * @param orderBy    {@code ORDER BY} items in key order, empty when absent
  * @param limit      maximum number of rows to return, or {@code null} for no limit
  * @param offset     number of leading matched rows to skip, or {@code null} for none
  */
-public record SelectStatement(List<String> projection, String table, Expr where,
+public record SelectStatement(List<String> projection, String table, Expr where, boolean distinct,
                               List<OrderItem> orderBy, Long limit, Long offset) implements Statement {
 
     /** One {@code ORDER BY} key: a column name (or {@code rowid}) and its direction. */
@@ -45,6 +46,7 @@ public record SelectStatement(List<String> projection, String table, Expr where,
         private List<String> projection = List.of();
         private String table;
         private Expr where;
+        private boolean distinct;
         private List<OrderItem> orderBy = List.of();
         private Long limit;
         private Long offset;
@@ -67,6 +69,11 @@ public record SelectStatement(List<String> projection, String table, Expr where,
             return this;
         }
 
+        public Builder distinct(boolean distinct) {
+            this.distinct = distinct;
+            return this;
+        }
+
         public Builder orderBy(List<OrderItem> orderBy) {
             this.orderBy = orderBy;
             return this;
@@ -83,7 +90,7 @@ public record SelectStatement(List<String> projection, String table, Expr where,
         }
 
         public SelectStatement build() {
-            return new SelectStatement(projection, table, where, orderBy, limit, offset);
+            return new SelectStatement(projection, table, where, distinct, orderBy, limit, offset);
         }
     }
 }

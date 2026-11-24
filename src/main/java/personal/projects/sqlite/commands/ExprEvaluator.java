@@ -87,6 +87,46 @@ public final class ExprEvaluator {
             boolean valueIsNull = node.value().accept(operands) == null;
             return node.negated() ? !valueIsNull : valueIsNull;
         }
+
+        @Override
+        public Boolean visit(Expr.InExpr node) {
+            Object value = node.value().accept(operands);
+            if (value == null) {
+                return false;   // NULL IN (...) is NULL — matches nothing (same for NOT IN)
+            }
+            boolean matched = false;
+            boolean sawNull = false;
+            for (Expr item : node.items()) {
+                Object candidate = item.accept(operands);
+                if (candidate == null) {
+                    sawNull = true;
+                    continue;
+                }
+                if (compareOperands(value, candidate, "=")) {
+                    matched = true;
+                    break;
+                }
+            }
+            if (matched) {
+                return !node.negated();
+            }
+            if (sawNull) {
+                return false;   // membership undecidable (NULL in the list) — no match either way
+            }
+            return node.negated();
+        }
+
+        @Override
+        public Boolean visit(Expr.BetweenExpr node) {
+            Object value = node.value().accept(operands);
+            Object low = node.low().accept(operands);
+            Object high = node.high().accept(operands);
+            if (value == null || low == null || high == null) {
+                return false;   // NULL anywhere makes BETWEEN (and NOT BETWEEN) NULL
+            }
+            boolean inside = compareOperands(value, low, ">=") && compareOperands(value, high, "<=");
+            return node.negated() ? !inside : inside;
+        }
     }
 
     /** Operand evaluator: resolves columns against the table columns and returns literals as-is. */
