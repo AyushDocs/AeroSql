@@ -41,52 +41,55 @@ public class InsertCommand implements Command {
 
     private CommandResult executeInsert(CommandContext context, InsertStatement insert) {
         String tableName = insert.table();
-        List<Object> values = new ArrayList<>(insert.values());
 
         TableSchema schema = TableSchema.resolve(context.reader(), tableName);
         int rootPage = schema.rootPage();
         List<String> tableColumns = schema.columns();
 
-        // Align values with the table's declared column order.
-        List<Object> orderedValues;
-        if (!insert.columns().isEmpty()) {
-            orderedValues = reorderByColumnList(insert.columns(), values, tableColumns);
-        } else if (values.size() < tableColumns.size()) {
-            List<Object> padded = new ArrayList<>(values);
-            while (padded.size() < tableColumns.size()) padded.add(null);
-            orderedValues = padded;
-        } else if (values.size() > tableColumns.size()) {
-            return CommandResult.FAILURE.output("Table " + tableName + " has " + tableColumns.size()
-                    + " columns but " + values.size() + " values were supplied");
-        } else {
-            orderedValues = values;
-        }
-
         BTreeWriter writer = context.writer();
-
-        // Collect the indexes that must be kept in sync
         List<TableSchema.Index> indexes = schema.indexes();
 
-        // Assign the rowid up front so index entries can be written first.
-        long rowId = writer.nextRowId(rootPage);
-        for (TableSchema.Index index : indexes) {
-            List<Object> keyValues = new ArrayList<>();
-            for (String col : index.columns()) {
-                int idx = ExprEvaluator.indexOfColumn(tableColumns, col);
-                if (idx < 0 || idx >= orderedValues.size()) {
-                    return CommandResult.FAILURE.output("Cannot maintain index " + index.name()
-                            + ": column '" + col + "' missing from INSERT.");
+        int inserted = 0;
+        for (List<Object> values : insert.rows()) {
+            // Align values with the table's declared column order.
+            List<Object> orderedValues;
+            if (!insert.columns().isEmpty()) {
+                orderedValues = reorderByColumnList(insert.columns(), values, tableColumns);
+            } else if (values.size() < tableColumns.size()) {
+                List<Object> padded = new ArrayList<>(values);
+                while (padded.size() < tableColumns.size()) padded.add(null);
+                orderedValues = padded;
+            } else if (values.size() > tableColumns.size()) {
+                return CommandResult.FAILURE.output("Table " + tableName + " has " + tableColumns.size()
+                        + " columns but " + values.size() + " values were supplied");
+            } else {
+                orderedValues = values;
+            }
+
+            // Assign the rowid up front so index entries can be written first.
+            long rowId = writer.nextRowId(rootPage);
+            for (TableSchema.Index index : indexes) {
+                List<Object> keyValues = new ArrayList<>();
+                for (String col : index.columns()) {
+                    int idx = ExprEvaluator.indexOfColumn(tableColumns, col);
+                    if (idx < 0 || idx >= orderedValues.size()) {
+                        return CommandResult.FAILURE.output("Cannot maintain index " + index.name()
+                                + ": column '" + col + "' missing from INSERT.");
+                    }
+                    keyValues.add(orderedValues.get(idx));
                 }
-                keyValues.add(orderedValues.get(idx));
+                if (index.unique() && writer.indexHasKeyPrefix(index.rootPage(), keyValues)) {
+                    return CommandResult.FAILURE.output("UNIQUE constraint failed: " + index.name());
+                }
+                writer.insertIndexKey(index.rootPage(), keyValues, rowId);
             }
-            if (index.unique() && writer.indexHasKeyPrefix(index.rootPage(), keyValues)) {
-                return CommandResult.FAILURE.output("UNIQUE constraint failed: " + index.name());
-            }
-            writer.insertIndexKey(index.rootPage(), keyValues, rowId);
+
+            writer.insertRowWithId(rootPage, rowId, orderedValues);
+            inserted++;
         }
 
-        writer.insertRowWithId(rootPage, rowId, orderedValues);
-        return CommandResult.SUCCESS.output("1 row inserted into " + tableName);
+        return CommandResult.SUCCESS.output(inserted + (inserted == 1
+                ? " row inserted into " : " rows inserted into ") + tableName);
     }
 
     private List<Object> reorderByColumnList(List<String> namedColumns, List<Object> values, List<String> tableColumns) {

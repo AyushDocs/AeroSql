@@ -98,7 +98,8 @@ public class SelectCommand implements Command {
                 displayCols.addAll(row.columns());
             } else {
                 for (int idx : columnIndexes) {
-                    displayCols.add(idx < row.columns().size() ? row.columns().get(idx) : null);
+                    displayCols.add(idx < 0 ? row.rowId()
+                            : idx < row.columns().size() ? row.columns().get(idx) : null);
                 }
             }
             table.addRow(displayCols);
@@ -190,6 +191,10 @@ public class SelectCommand implements Command {
     private List<Integer> resolveProjection(List<String> projection, List<String> tableColumns) {
         List<Integer> indexes = new ArrayList<>();
         for (String col : projection) {
+            if ("rowid".equalsIgnoreCase(col)) {
+                indexes.add(-1);   // sentinel resolved to BTreeReader.Row::rowId when displaying
+                continue;
+            }
             int idx = ExprEvaluator.indexOfColumn(tableColumns, col);
             if (idx < 0) {
                 throw new IllegalArgumentException("no such column: " + col);

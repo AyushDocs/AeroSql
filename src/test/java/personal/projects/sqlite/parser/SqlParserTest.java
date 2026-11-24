@@ -180,6 +180,25 @@ class SqlParserTest {
     }
 
     @Test
+    void parsesMultiRowInsert() {
+        InsertStatement stmt = (InsertStatement) SqlParser.parse(
+                "INSERT INTO t (a, b) VALUES (1, 'x'), (2, 'y'), (3, NULL)").get(0);
+        assertEquals(List.of("a", "b"), stmt.columns());
+        assertEquals(3, stmt.rows().size());
+        assertEquals(Arrays.asList(1L, "x"), stmt.rows().get(0));
+        assertEquals(Arrays.asList(2L, "y"), stmt.rows().get(1));
+        assertEquals(Arrays.asList(3L, null), stmt.rows().get(2));
+        assertEquals(Arrays.asList(1L, "x"), stmt.values(), "values() is the first tuple");
+    }
+
+    @Test
+    void throwsOnMalformedMultiRowInsert() {
+        assertThrows(SqlParseException.class, () -> SqlParser.parse("INSERT INTO t VALUES (1),"));
+        assertThrows(SqlParseException.class, () -> SqlParser.parse("INSERT INTO t VALUES (1), ()"));
+        assertThrows(SqlParseException.class, () -> SqlParser.parse("INSERT INTO t VALUES (1) (2)"));
+    }
+
+    @Test
     void selectStatementBuilder() {
         Expr where = new ComparisonExpr(new ColumnExpr("a"), "=", new LiteralExpr(1L));
         SelectStatement stmt = SelectStatement.builder()

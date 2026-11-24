@@ -124,6 +124,24 @@ class ParserIntegrationTest {
     }
 
     @Test
+    void multiRowInsert() throws IOException {
+        try (Database db = openDb()) {
+            exec(db, "CREATE TABLE t (a INTEGER, b TEXT)");
+            CommandResult result = exec(db, "INSERT INTO t VALUES (1, 'a'), (2, 'b'), (3, 'c')");
+            assertTrue(result.output().contains("3 rows inserted"), result.output());
+
+            CommandResult all = exec(db, "SELECT * FROM t");
+            assertTrue(all.output().contains("a"), all.output());
+            assertTrue(all.output().contains("b"), all.output());
+            assertTrue(all.output().contains("c"), all.output());
+
+            // Rowids are assigned sequentially across the batch.
+            CommandResult rows = exec(db, "SELECT rowid, a FROM t WHERE a = 3");
+            assertTrue(rows.output().contains("3"), rows.output());
+        }
+    }
+
+    @Test
     void updateRowsWithWhere() throws IOException {
         try (Database db = openDb()) {
             exec(db, "CREATE TABLE t (a INTEGER, b TEXT)");

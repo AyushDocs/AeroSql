@@ -29,6 +29,7 @@ import static personal.projects.sqlite.parser.Expr.OrExpr;
  *   Select           := "SELECT" Projection "FROM" TableName ["WHERE" OrExpr]
  *   Insert           := "INSERT" "INTO" TableName ["(" Identifier ("," Identifier)* ")"]
  *                        "VALUES" "(" Value ("," Value)* ")"
+ *                          ("," "(" Value ("," Value)* ")")*
  *   Update           := "UPDATE" TableName "SET" Assignment ("," Assignment)* ["WHERE" OrExpr]
  *   Assignment       := Identifier "=" Operand
  *   Delete           := "DELETE" "FROM" TableName ["WHERE" OrExpr]
@@ -163,15 +164,23 @@ public final class SqlParser {
             expect(TokenKind.RPAREN);
         }
         expectKeyword("VALUES");
-        expect(TokenKind.LPAREN);
-        List<Object> values = new ArrayList<>();
-        values.add(parseValue());
-        while (at(TokenKind.COMMA)) {
-            expect(TokenKind.COMMA);
+        List<List<Object>> rows = new ArrayList<>();
+        while (true) {
+            expect(TokenKind.LPAREN);
+            List<Object> values = new ArrayList<>();
             values.add(parseValue());
+            while (at(TokenKind.COMMA)) {
+                expect(TokenKind.COMMA);
+                values.add(parseValue());
+            }
+            expect(TokenKind.RPAREN);
+            rows.add(values);
+            if (!at(TokenKind.COMMA)) {
+                break;   // no further "VALUES (...), (...)" tuples
+            }
+            expect(TokenKind.COMMA);
         }
-        expect(TokenKind.RPAREN);
-        return new InsertStatement(table, columns, values);
+        return new InsertStatement(table, columns, rows);
     }
 
     private Object parseValue() {
