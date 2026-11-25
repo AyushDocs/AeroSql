@@ -45,4 +45,44 @@ This roadmap outlines the evolution of the AeroSQL project into a high-performan
   Create a modern, terminal-based dashboard (TUI) to monitor engine performance, cache hits, and virtual thread telemetry.
 
 ---
+
+## 🧪 Phase 5: Parser Parity & Features (added during review)
+*Where the SQL grammar grew after the plan was written — all items marked done.*
+
+- [x] **Task 5.1: UPDATE / DELETE / DROP**  
+  Full statement support with `IF EXISTS`, UNIQUE pre-check on UPDATE, index rebuilds after UPDATE/DELETE, and `DROP` of `sqlite_master` entries.
+- [x] **Task 5.2: Multi-row INSERT**  
+  `VALUES (...), (...)` parses to a `List<List<Object>>`; `InsertCommand` inserts each tuple (rowids assigned sequentially, UNIQUE checked per row).
+- [x] **Task 5.3: SELECT DISTINCT + `[NOT] IN` + `[NOT] BETWEEN`**  
+  New `Expr.InExpr`/`Expr.BetweenExpr` with visitor support; three-valued NULL semantics (unit-tested).
+- [x] **Task 5.4: ORDER BY / LIMIT / OFFSET**  
+  `SelectStatement` gains `orderBy` (columns, `rowid`, ASC/DESC) + `limit`/`offset`, incl. the legacy `LIMIT n, m` form; `SelectCommand` sorts and applies the window.
+- [x] **Task 5.5: Parenthesized WHERE groups**  
+  `NotExpr := "NOT" NotExpr | "(" OrExpr ")" | ComparisonExpr` — precedence overrides and grouping both parse.
+- [x] **Task 5.6: Grammar documentation**  
+  `SQL_GRAMMAR.md` rewritten to match the parser (grammar + notes); parser javadoc updated.
+
+---
+
+## 🛠 Phase 6: Testing & Tooling (added during review)
+
+- [x] **Task 6.1: Writer-level tests**  
+  `BTreeWriterTest` (9 tests): 400-row insert across splits, deleteRows subsets, replaceRow in-place vs delete+re-insert, index searches, rebuildIndexFromRows equivalence.
+- [x] **Task 6.2: Entry-point tests**  
+  `AeroSQLTest` (9 tests): SQL dispatch, dot-command fallback, multi-statement, stdout/stderr routing.
+- [x] **Task 6.3: CI on all branches**  
+  `.github/workflows/build.yml` triggers on every push; tests run once with coverage.
+- [x] **Task 6.4: JaCoCo profile**  
+  Opt-in `coverage` profile (inactive by default so `mvn -o test` stays offline-friendly); CI uploads the report artifact.
+
+---
+
+## 📝 Phase 7: Open Follow-ups
+
+- [ ] **File-level free list for DROP** (engine gap noted in `DropCommand` javadoc): dropped pages leak — implement a free list when it is prioritized.
+- [ ] **Future SQL dialect** (deliberately scoped out): `GROUP BY`/`HAVING`, `JOIN`s, window functions, `CAST`, `COLLATE`, sub-queries.
+- [ ] Verify README usage snippets still work (`mvn exec:java -Dexec.args=...`), adjust if the grammar grew beyond the documented examples.
+- [ ] Track coverage in the repo: add a JaCoCo coverage-check (e.g. a floor in CI) once the baseline is stable.
+
+---
 *This roadmap is designed to demonstrate deep systems-level Java expertise and awareness of modern AI infrastructure trends.*

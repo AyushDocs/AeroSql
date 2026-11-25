@@ -81,3 +81,56 @@ To make the engine feel like a professional tool, we implemented a custom `Conso
     *   `0m`: The "Reset" code to return to standard formatting.
 *   **Box Drawing:** We used Unicode characters (`┌`, `─`, `┼`) instead of simple dashes. This significantly improves readability and creates a "premium" feel.
 *   **Regex Metadata:** We used `java.util.regex` to extract column names from the `CREATE TABLE` SQL strings stored in the schema, allowing for dynamic headers.
+
+## 7. SQL Parser Architecture (Recursive Descent + AST)
+
+The parser mirrors the grammar documented in `SQL_GRAMMAR.md`: a recursive-descent
+`SqlParser` produces immutable AST nodes (`SelectStatement`, `InsertStatement`,
+`UpdateStatement`, `DeleteStatement`, `DropTableStatement`, `DropIndexStatement`),
+and WHERE expressions reuse the same `Expr` nodes across SELECT/UPDATE/DELETE.
+
+*   **Grammar-First:** The grammar ships as javadoc on `SqlParser` and as
+    `SQL_GRAMMAR.md`, so the parser's contract is documented before and after each
+    change; tests assert specific AST shapes, not just "it ran".
+*   **Two evaluation modes** (Visitor, double-dispatch):
+    *   `ExprVisitor<Boolean>` (`ExprEvaluator.WhereEvaluator`) evaluates WHERE for
+        filters; `ExprVisitor<Object>` (`ExprEvaluator.OperandEvaluator`) resolves
+        operands for SET assignments. New node types are visited via `accept`.
+    *   Historically we tried a nullable single evaluator; the split fixed the
+        WHERE-vs-SET ambiguity ("identifier right of `=` in WHERE is a literal; in
+        `SET`, it is a column").
+*   **Three-valued logic in evaluation:** comparisons and IN/BETWEEN return false
+    when any operand is NULL — including `NOT` forms, a bug the new unit tests
+    caught (`NULL NOT LIKE '%'` used to return true).
+
+## 8. Database File Growth: Re-mapping (`MappedByteBuffer`)
+
+`Database.allocatePage()` used to throw once the mapping headroom was exhausted.
+Now it **re-maps in chunks**: `force()` the old mapping, then `channel.map(READ_WRITE,
+0, newSize)` — verified empirically that the JDK extends the file on a read-write
+map, so no explicit `truncate`/extend call is needed (and the file was 0 bytes
+before the first map).
+
+*   **Stale-buffer design constraint:** `BTreeWriter` used to cache `dbFile` in a
+    final field; a re-map would have broken it. It now resolves the buffer through
+    `Database.memoryMap` on every access. (The useless `BTreeWriter(ByteBuffer, int)`
+    constructor was removed during cleanup — it NPE'd on first write because page
+    allocation needs a `Database`.)
+*   **Known limitation (documented):** a `BTreeReader` created *before* a re-map
+    still views the old mapping; commands that need rows read them before writes
+    that may allocate pages.
+
+## 9. Design Patterns That Show Up
+
+*   **Visitor + double dispatch** (`Expr` / `ExprVisitor`): what made
+    `ExprEvaluator` one shared class usable by SELECT, UPDATE and DELETE instead of
+    three near-copies.
+*   **Strategy via delegation** (`Command`): `Database.execute(Statement)` resolves
+    the command per statement, so adding a statement type is a new `Statement` +
+    one entry in the service file.
+*   **Builder** (`SelectStatement.builder()`): the only statement with many
+    optional clauses.
+*   **Static factory + records** for AST nodes (`Expr.LiteralExpr` etc.).
+*   **Chain of responsibility via layering** (`WhereEvaluator` vs `OperandEvaluator`
+    both implement `ExprVisitor<T>`): shared traversal, different result types.
+

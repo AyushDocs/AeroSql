@@ -15,6 +15,7 @@ A lightweight Java implementation of a SQLite-compatible database engine, built 
 - **Virtual Threads**: Concurrent query execution and page fetching via `Executors.newVirtualThreadPerTaskExecutor()`.
 - **Parallel Sub-Queries**: Batch/parallel execution with cancellation-on-failure semantics.
 - **Performance Benchmarking**: `BenchmarkRunner` compares classic `sqlite3` CLI against AeroSQL on identical CREATE/INSERT/SELECT workloads.
+- **SQL Parser**: Hand-written recursive-descent parser for CREATE/SELECT/INSERT/UPDATE/DELETE/DROP, documented in [`SQL_GRAMMAR.md`](SQL_GRAMMAR.md) and the `SqlParser` javadoc (WHERE, ORDER BY, LIMIT/OFFSET, DISTINCT, IN/BETWEEN, multi-row VALUES).
 
 ## 🛠️ Prerequisites
 
@@ -58,6 +59,18 @@ mvn exec:java -Dexec.args="sample.db .dbinfo"
 
 `mvn exec:java -Dexec.mainClass=personal.projects.sqlite.Main -Dexec.args="sample.db CREATE TABLE t (id INTEGER, name TEXT); INSERT INTO t VALUES (1, 'hello');"` runs multiple statements in one invocation.
 
+## 🧪 Testing
+
+```bash
+make test          # = mvn test (88 tests, offline-friendly)
+```
+
+Coverage (opt-in, used by CI):
+
+```bash
+mvn -B -Pcoverage test   # runs tests and writes target/site/jacoco/
+```
+
 ## 🏗️ Project Structure
 
 - `src/main/java`: Core logic for database parsing and SQL handling.
@@ -88,7 +101,6 @@ mvn exec:java -Dexec.args="sample.db CREATE TABLE users (id INTEGER, name TEXT);
 sqlite3 sample.db "SELECT * FROM users;"
 sqlite3 sample.db "PRAGMA integrity_check;"
 ```
-
 For standard-format interoperability, AeroSQL emits a fully spec-compliant 100-byte
 header (page size, change counter, schema format 4, UTF-8 text encoding) and stores
 schema in the `sqlite_master` b-tree on page 1, exactly like SQLite does.
