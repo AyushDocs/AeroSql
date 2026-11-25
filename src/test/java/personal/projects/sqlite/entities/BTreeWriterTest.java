@@ -212,6 +212,28 @@ class BTreeWriterTest {
     }
 
     @Test
+    void freeTreeAddsTreePagesForAllocatePageReuse() {
+        int root = writer.createTableRoot();
+        for (long i = 1; i <= 3000; i++) {   // large enough to force interior pages
+            writer.insertRowWithId(root, i, List.of(i));
+        }
+
+        int freeBefore = db.freePages().size();
+        int pagesBefore = db.pageCount;
+        writer.freeTree(root);
+        int freed = db.freePages().size();
+        assertTrue(freed > freeBefore + 10,
+                "a 3000-row tree should free multiple pages, got " + freed);
+        assertTrue(db.freePages().contains(root), "the root page itself is in the set");
+
+        // allocatePage prefers freed pages instead of growing the file.
+        int reused = db.allocatePage();
+        assertEquals(pagesBefore, db.pageCount, "pageCount must not grow when reusing free pages");
+        assertEquals(freed - 1, db.freePages().size());
+        assertTrue(reused > 0);
+    }
+
+    @Test
     void standaloneReaderViewsTheDatabaseMappingDirectly() {
         // A BTreeReader built straight from the mapped buffer (no Database wrapper,
         // as used by tests and tools) sees exactly what the writer produced.

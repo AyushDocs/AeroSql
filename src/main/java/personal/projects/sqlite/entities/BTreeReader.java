@@ -4,7 +4,9 @@ import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 
 import personal.projects.sqlite.utils.SegmentReader;
 
@@ -22,6 +24,33 @@ public class BTreeReader {
         List<Row> rows = new ArrayList<>();
         parsePage(rootPageNumber, rows);
         return rows;
+    }
+
+    /**
+     * Collects every page number in the tree rooted at {@code root}, including the
+     * root page and all leaf/interior pages. Used by {@code DROP TABLE/INDEX} to
+     * recycle the pages of a dropped tree.
+     */
+    public Set<Integer> allPageNumbers(int root) {
+        Set<Integer> pages = new HashSet<>();
+        collectPages(root, pages);
+        return pages;
+    }
+
+    private void collectPages(int pageNo, Set<Integer> pages) {
+        if (!pages.add(pageNo)) {
+            return;   // already seen (guards against a cyclic tree)
+        }
+        PageType type = pageType(pageNo);
+        if (type == PageType.INTERIOR_TABLE || type == PageType.INTERIOR_INDEX) {
+            SegmentReader r = new SegmentReader(pageSlice(pageStart(pageNo)));
+            for (int off : cellPointers(pageNo, headerLen(type))) {
+                r.goTo(off);
+                collectPages(r.readInt(), pages);   // first child pointer of the cell
+            }
+            // The right-most child (header offset + 8) is not covered by the cell loop.
+            collectPages(rightMostChild(pageNo), pages);
+        }
     }
 
     private void parsePage(int pageNumber, List<Row> rows) {

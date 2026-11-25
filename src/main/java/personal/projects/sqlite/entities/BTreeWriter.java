@@ -309,6 +309,17 @@ public class BTreeWriter {
     }
 
     /**
+     * Puts the tree rooted at {@code rootPage} on the database's free-page set so
+     * {@link Database#allocatePage()} reuses those pages instead of growing the file.
+     * Only {@code DROP TABLE/INDEX} uses this today.
+     */
+    public synchronized void freeTree(int rootPage) {
+        BTreeReader reader = new BTreeReader(buf(), pageSize);
+        database.freePages().addAll(reader.allPageNumbers(rootPage));
+        database.bumpChangeCounter();
+    }
+
+    /**
      * Rebuilds an index b-tree from index entries derived from {@code rows} — the maintenance
      * path used after UPDATE/DELETE so an index never goes stale. Reuses the pages the index
      * already owns and allocates more only when the rebuilt tree needs them.

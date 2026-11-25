@@ -9,6 +9,8 @@ import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import personal.projects.sqlite.commands.Command;
 import personal.projects.sqlite.commands.CommandContext;
 import personal.projects.sqlite.commands.CommandRegistry;
@@ -35,12 +37,23 @@ public class Database implements AutoCloseable {
     public int pageCount;
     private Map<String, HeaderValue> header;
     private final FileChannel channel;
+    private final Set<Integer> freePages = ConcurrentHashMap.newKeySet();
 
     private Database(MappedByteBuffer memoryMap, int pageSize, int pageCount, FileChannel channel) {
         this.memoryMap = memoryMap;
         this.pageSize = pageSize;
         this.pageCount = pageCount;
         this.channel = channel;
+    }
+
+    /**
+     * Pages freed by {@code DROP TABLE}/{@code DROP INDEX} that have not been reused
+     * yet. {@link BTreeWriter#freeTree(int)} adds pages here;
+     * {@link #allocatePage()} prefers these before growing the file. Pages are not
+     * persisted anywhere (see freePages() for the limitation).
+     */
+    public Set<Integer> freePages() {
+        return freePages;
     }
 
     public FileChannel channel() {
@@ -178,6 +191,14 @@ public class Database implements AutoCloseable {
      * before performing writes that may allocate pages.</p>
      */
     public synchronized int allocatePage() {
+        if (!freePages.isEmpty()) {
+            // Reuse a freed page instead of growing the file (see freePages()).
+            java.util.Iterator<Integer> it = freePages.iterator();
+            int page = it.next();
+            it.remove();
+            memoryMap.put((int) ((long) page * pageSize - 1), (byte) 0);   // tidy the page's first byte
+            return page;
+        }
         long needed = (long) (pageCount + 1) * pageSize;
         if (needed > memoryMap.capacity()) {
             growMapping(needed);

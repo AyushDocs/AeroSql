@@ -379,6 +379,32 @@ class ParserIntegrationTest {
     }
 
     @Test
+    void dropFreesTreePagesForReuseByNewTables() throws IOException {
+        try (Database db = openDb()) {
+            exec(db, "CREATE TABLE t (a INTEGER)");
+            exec(db, "INSERT INTO t VALUES (1), (2), (3)");
+            for (long i = 4; i <= 200; i++) {
+                exec(db, "INSERT INTO t VALUES (" + i + ")");
+            }
+            assertTrue(db.freePages().isEmpty());
+            int pagesBefore = db.pageCount;
+
+            exec(db, "DROP TABLE t");
+            assertFalse(db.freePages().isEmpty(), "DROP must put the dropped tree on the free set");
+
+            // A new table of the same size must not force the file to grow past pagesBefore.
+            exec(db, "CREATE TABLE t2 (a INTEGER)");
+            for (long i = 1; i <= 200; i++) {
+                exec(db, "INSERT INTO t2 VALUES (" + i + ")");
+            }
+            assertTrue(db.pageCount <= pagesBefore + 1,
+                    "expected pages to be reused after DROP, pageCount=" + db.pageCount);
+            CommandResult check = exec(db, "SELECT a FROM t2 WHERE a = 200");
+            assertTrue(check.output().contains("200"), check.output());
+        }
+    }
+
+    @Test
     void dropTableRemovesTableAndItsIndexes() throws IOException {
         try (Database db = openDb()) {
             exec(db, "CREATE TABLE t (a INTEGER)");
