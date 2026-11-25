@@ -71,6 +71,23 @@ Coverage (opt-in, used by CI):
 mvn -B -Pcoverage test   # runs tests and writes target/site/jacoco/
 ```
 
+## 🧩 Design Patterns (findable in the code)
+
+The codebase deliberately uses textbook patterns so it is easy to learn from:
+
+| Pattern | Where | Why it's there |
+|---|---|---|
+| **Strategy** | `Command` + `CommandRegistry` + `Database.execute(Statement)` | Adding a statement/behavior = new implementation, no edits to the engine core |
+| **Visitor + double dispatch** | `Expr` / `ExprVisitor` (`ExprEvaluator`) | One traversal, many behaviors (filters, assignments, row projection) |
+| **Builder** | `SelectStatement.builder()` | The statement with many optional clauses |
+| **Factory** | `Database.open(path)`, AST node constructors | Controlled construction, one validation point |
+| **Facade** | `Database` | One entry point hides registry + reader + writer + file-growth internals |
+| **Template Method** | `Command.execute(context, statement)` | Parsed statements override the hook; legacy text path is the default |
+| **Adapter** | `SegmentReader` | Adapts `ByteBuffer` reads to a byte-stream interface for the b-tree layer |
+| **Singleton** | `CommandRegistry` (`ServiceLoader` + memoized instance) | Discovered once, shared by all entry points |
+
+See `learning.md` for the long-form versions of each.
+
 ## 🏗️ Project Structure
 
 - `src/main/java`: Core logic for database parsing and SQL handling.

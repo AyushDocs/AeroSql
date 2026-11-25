@@ -128,9 +128,17 @@ before the first map).
 *   **Strategy via delegation** (`Command`): `Database.execute(Statement)` resolves
     the command per statement, so adding a statement type is a new `Statement` +
     one entry in the service file.
-*   **Builder** (`SelectStatement.builder()`): the only statement with many
-    optional clauses.
+*   **Builder** (`SelectStatement.builder()`): the statement with many optional
+    clauses (projection, WHERE, ORDER BY, LIMIT/OFFSET, DISTINCT).
 *   **Static factory + records** for AST nodes (`Expr.LiteralExpr` etc.).
 *   **Chain of responsibility via layering** (`WhereEvaluator` vs `OperandEvaluator`
     both implement `ExprVisitor<T>`): shared traversal, different result types.
+*   **Facade** (`Database`): one entry point (`execute(Statement)`,
+    `open(path)`, `header()`) that hides registry + reader + writer + re-map
+    internals from the command layer.
+*   **Template Method / Hook** (`Command`): `execute(context, statement)` is the
+    hook a parser-backed command implements; the legacy `execute(context)` is the
+    default form (the default delegates to the hook, e.g. `DropCommand` parsing).
+*   **Adapter** (`SegmentReader`): wraps the modern `ByteBuffer` absolute reads so
+    the whole b-tree layer reads pages as a sequential byte stream with no changes.
 
