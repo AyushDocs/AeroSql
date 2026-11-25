@@ -80,9 +80,10 @@ This roadmap outlines the evolution of the AeroSQL project into a high-performan
 ## 📝 Phase 7: Open Follow-ups
 
 - [ ] **File-level free list for DROP** (engine gap noted in `DropCommand` javadoc): dropped pages leak — implement a free list when it is prioritized.
+- [x] **In-memory page free list for DROP (Phase 7.2)**: `Database.freePages()` + `BTreeWriter.freeTree()` + `BTreeReader.allPageNumbers()`; `allocatePage()` reuses freed pages first (`ParserIntegrationTest.dropFreesTreePagesForReuseByNewTables`, `BTreeWriterTest.freeTreeAddsTreePagesForAllocatePageReuse`). Not persisted across restart — file-level persistence is the open follow-up.
 - [ ] **Future SQL dialect** (deliberately scoped out): `GROUP BY`/`HAVING`, `JOIN`s, window functions, `CAST`, `COLLATE`, sub-queries.
 - [ ] Verify README usage snippets still work (`mvn exec:java -Dexec.args=...`), adjust if the grammar grew beyond the documented examples.
-- [ ] Track coverage in the repo: add a JaCoCo coverage-check (e.g. a floor in CI) once the baseline is stable.
+- [x] **Track coverage in CI (Phase 7.3)**: JaCoCo runs on every push (`mvn -B -Pcoverage test`) with a 60% line-coverage floor; the HTML report is uploaded as an artifact. Current: 70.1%.
 
 ---
 *This roadmap is designed to demonstrate deep systems-level Java expertise and awareness of modern AI infrastructure trends.*
