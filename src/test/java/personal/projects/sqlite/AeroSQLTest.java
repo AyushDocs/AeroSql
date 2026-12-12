@@ -17,11 +17,6 @@ import org.junit.jupiter.api.Test;
 
 import personal.projects.sqlite.exceptions.CommandNotFound;
 
-/**
- * Tests the {@link AeroSQL} entry point: SQL dispatch through the parser,
- * fallback to legacy dot-commands, multi-statement input, and output routing
- * (stdout for results, stderr for errors).
- */
 class AeroSQLTest {
 
     private Path dbFile;
@@ -108,7 +103,6 @@ class AeroSQLTest {
         app.runCommand("CREATE TABLE t (a INTEGER, b TEXT)");
         capturedOut.reset();
 
-        // Wrong value count -> CommandResult.FAILURE, routed to stderr.
         app.runCommand("INSERT INTO t VALUES (1, 'x', 2)");
 
         assertTrue(err().contains("Error:"), err());
@@ -117,8 +111,6 @@ class AeroSQLTest {
 
     @Test
     void runCommandReportsSqlExceptionsOnStderrInsteadOfPropagating() {
-        // TableNotFoundException used to escape runCommand and crash
-        // SingleCommand/PipedInput, which do not catch.
         app.runCommand("SELECT * FROM missing_table");
 
         assertTrue(err().contains("Error:"), err());
@@ -132,7 +124,6 @@ class AeroSQLTest {
 
     @Test
     void runAcceptsParametersEmbeddedInTheCommandName() {
-        // ".tables extra" -> base command ".tables" with parameter "extra".
         app.run(".tables extra", java.util.List.of());
         assertTrue(out().contains("No tables found."), out());
     }
@@ -140,7 +131,7 @@ class AeroSQLTest {
     @Test
     void exposesPathAndDatabaseAndClosesCleanly() throws IOException {
         assertEquals(dbFile.toString(), app.dbPath());
-        assertEquals(1, app.database().pageCount);   // fresh file reserves page 1 (sqlite_master)
+        assertEquals(1, app.database().pageCount);
 
         app.runCommand("CREATE TABLE t (a INTEGER)");
         assertTrue(app.database().pageCount > 0);

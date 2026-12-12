@@ -9,11 +9,6 @@ import personal.projects.sqlite.parser.DeleteStatement;
 import personal.projects.sqlite.parser.SqlParser;
 import personal.projects.sqlite.parser.Statement;
 
-/**
- * Handles DELETE FROM statements: removes every row matching the WHERE clause
- * from the table b-tree, then rebuilds each index on the table so no stale
- * entry survives the deletion.
- */
 public class DeleteCommand implements Command {
 
     @Override
@@ -21,10 +16,6 @@ public class DeleteCommand implements Command {
         return "DELETE";
     }
 
-    /**
-     * Legacy entry point: parses the raw command line with {@link SqlParser} and
-     * delegates to {@link #execute(CommandContext, Statement)}.
-     */
     @Override
     public CommandResult execute(CommandContext context) {
         List<Statement> statements = SqlParser.parse(getName() + " " + String.join(" ", context.parameters()));

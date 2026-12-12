@@ -2,9 +2,10 @@ package personal.projects.sqlite.execution;
 
 import java.util.Arrays;
 
-public final class ExecutionModeFactory {
+import lombok.experimental.UtilityClass;
 
-    private ExecutionModeFactory() {}
+@UtilityClass
+public class ExecutionModeFactory {
 
     public static ExecutionMode create(String[] args) {
         if (args.length <= 1) {

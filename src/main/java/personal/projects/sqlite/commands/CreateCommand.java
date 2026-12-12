@@ -4,15 +4,12 @@ import personal.projects.sqlite.parser.CreateIndexStatement;
 import personal.projects.sqlite.parser.CreateTableStatement;
 import personal.projects.sqlite.parser.Statement;
 
-/**
- * Handles CREATE TABLE and CREATE INDEX statements via factory delegation.
- */
 public class CreateCommand implements Command {
 
     private final CreateTableHandler tableHandler = new CreateTableHandler();
     private final CreateIndexHandler indexHandler = new CreateIndexHandler();
-    private final String TABLE_REGEX = "(?is)CREATE\\s+TABLE.*";
-    private final String INDEX_REGEX = "(?is)CREATE\\s+(UNIQUE\\s+)?INDEX.*";
+    private static final String TABLE_REGEX = "(?is)CREATE\\s+TABLE.*";
+    private static final String INDEX_REGEX = "(?is)CREATE\\s+(UNIQUE\\s+)?INDEX.*";
 
     @Override
     public String getName() {

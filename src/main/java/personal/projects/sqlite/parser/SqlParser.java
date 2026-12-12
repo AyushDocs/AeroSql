@@ -3,6 +3,9 @@ package personal.projects.sqlite.parser;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+
+import lombok.AccessLevel;
+import lombok.RequiredArgsConstructor;
 import static personal.projects.sqlite.parser.Expr.AndExpr;
 import static personal.projects.sqlite.parser.Expr.BetweenExpr;
 import static personal.projects.sqlite.parser.Expr.ColumnExpr;
@@ -14,56 +17,12 @@ import static personal.projects.sqlite.parser.Expr.LiteralExpr;
 import static personal.projects.sqlite.parser.Expr.NotExpr;
 import static personal.projects.sqlite.parser.Expr.OrExpr;
 
-/**
- * Recursive-descent parser for SQLite statements, derived from a context-free grammar.
- *
- * <p>The grammar implemented so far:
- *
- * <pre>
- *   Statement        := CreateTable | CreateIndex | Select | Insert | Update | Delete | Drop
- *   CreateTable      := "CREATE" "TABLE" ["IF" "NOT" "EXISTS"] TableName "(" ColumnDef ("," ColumnDef)* ")"
- *   ColumnDef        := Identifier [TypeName] [ColumnConstraint]*
- *   ColumnConstraint := "PRIMARY" "KEY" | "NOT" "NULL" | "UNIQUE"
- *                     | "CHECK" "(" ... ")" | "DEFAULT" Value | "COLLATE" Name
- *                     | "AUTOINCREMENT" | "FOREIGN" "KEY" ... "REFERENCES" ...
- *   CreateIndex      := "CREATE" ["UNIQUE"] "INDEX" ["IF" "NOT" "EXISTS"] IndexName
- *                     "ON" TableName "(" Identifier ("," Identifier)* ")"
- *   Select           := "SELECT" ["DISTINCT"] Projection "FROM" TableName ["WHERE" OrExpr]
- *                        ["ORDER" "BY" OrderItem ("," OrderItem)*]
- *                        ["LIMIT" Integer ["OFFSET" Integer | "," Integer]]
- *   OrderItem        := Identifier ["ASC" | "DESC"]
- *   Insert           := "INSERT" "INTO" TableName ["(" Identifier ("," Identifier)* ")"]
- *                        "VALUES" "(" Value ("," Value)* ")"
- *                          ("," "(" Value ("," Value)* ")")*
- *   Update           := "UPDATE" TableName "SET" Assignment ("," Assignment)* ["WHERE" OrExpr]
- *   Assignment       := Identifier "=" Operand
- *   Delete           := "DELETE" "FROM" TableName ["WHERE" OrExpr]
- *   Drop             := "DROP" ("TABLE" | "INDEX") ["IF" "EXISTS"] Identifier
- *   Projection       := ("*" | Identifier) ("," ("*" | Identifier))*
- *   Value            := NUMBER | STRING | "NULL" | ["+" | "-"] NUMBER
- *   OrExpr           := AndExpr ("OR" AndExpr)*
- *   AndExpr          := NotExpr ("AND" NotExpr)*
- *   NotExpr          := "NOT" NotExpr | "(" OrExpr ")" | ComparisonExpr
- *   ComparisonExpr   := Operand ("IS" ["NOT"] "NULL" | ["NOT"] "LIKE" Operand
- *                       | ["NOT"] "IN" "(" Operand ("," Operand)* ")"
- *                       | ["NOT"] "BETWEEN" Operand "AND" Operand | RelOp Operand)
- *   Operand          := Literal | Column
- *   Literal          := NUMBER | STRING | "NULL" | ["+" | "-"] NUMBER
- * </pre>
- *
- * New statements are added by extending {@link #parseStatement()} with their
- * productions; each production corresponds to a rule of the grammar above.
- */
+@RequiredArgsConstructor(access = AccessLevel.PRIVATE)
 public final class SqlParser {
 
     private final List<Token> tokens;
     private int pos;
 
-    private SqlParser(List<Token> tokens) {
-        this.tokens = tokens;
-    }
-
-    /** Parses one or more semicolon-separated statements; returns the parsed ASTs in order. */
     public static List<Statement> parse(String sql) {
         SqlParser parser = new SqlParser(Lexer.tokenize(sql));
         List<Statement> statements = new ArrayList<>();
@@ -183,7 +142,7 @@ public final class SqlParser {
             expect(TokenKind.RPAREN);
             rows.add(values);
             if (!at(TokenKind.COMMA)) {
-                break;   // no further "VALUES (...), (...)" tuples
+                break;
             }
             expect(TokenKind.COMMA);
         }
@@ -240,7 +199,6 @@ public final class SqlParser {
                 expectKeyword("OFFSET");
                 offset = parseLimitValue();
             } else if (at(TokenKind.COMMA)) {
-                // SQLite's legacy "LIMIT n, m" form: offset first, then the limit.
                 expect(TokenKind.COMMA);
                 offset = limit;
                 limit = parseLimitValue();
@@ -274,7 +232,6 @@ public final class SqlParser {
         return items;
     }
 
-    /** A LIMIT/OFFSET argument: an unsigned or signed integer literal. */
     private long parseLimitValue() {
         boolean negative = false;
         if (at(TokenKind.MINUS)) {
@@ -338,7 +295,6 @@ public final class SqlParser {
             return new NotExpr(parseNotExpr());
         }
         if (at(TokenKind.LPAREN)) {
-            // Parenthesized sub-expression overrides AND/OR precedence.
             expect(TokenKind.LPAREN);
             Expr inner = parseOrExpr();
             expect(TokenKind.RPAREN);
@@ -394,7 +350,6 @@ public final class SqlParser {
         return new ComparisonExpr(left, t.text(), parseOperand(false));
     }
 
-    /** Parses the {@code (item, ...)} list of an {@code IN} test. */
     private List<Expr> parseInList() {
         expect(TokenKind.LPAREN);
         List<Expr> items = new ArrayList<>();
@@ -407,7 +362,6 @@ public final class SqlParser {
         return items;
     }
 
-    /** Parses {@code BETWEEN low AND high} (the BETWEEN keyword itself is still pending). */
     private Expr parseBetween(Expr value, boolean negated) {
         expectKeyword("BETWEEN");
         Expr low = parseOperand(true);
@@ -447,14 +401,11 @@ public final class SqlParser {
         }
         if (t.kind() == TokenKind.IDENT) {
             expect(TokenKind.IDENT);
-            // On the left of a comparison an identifier is a column; on the right it
-            // stays a literal string (matching the legacy WHERE parser).
             return onLeft ? new ColumnExpr(t.text()) : new LiteralExpr(t.text());
         }
         throw error("Expected a value or column but found '" + t.text() + "'");
     }
 
-    /** Decodes a {@link TokenKind#NUMBER} token into a {@link Long} or {@link Double}. */
     static Object numberValue(Token token) {
         String text = token.text();
         boolean decimal = text.indexOf('.') >= 0 || text.indexOf('e') >= 0 || text.indexOf('E') >= 0;
@@ -462,7 +413,6 @@ public final class SqlParser {
             try {
                 return Long.valueOf(text);
             } catch (NumberFormatException ignored) {
-                // fall through to Double
             }
         }
         return Double.valueOf(text);
@@ -475,7 +425,6 @@ public final class SqlParser {
         return Double.valueOf(-(Double) value);
     }
 
-    /** Decodes a {@link TokenKind#STRING} token into its unquoted value. */
     static String stringValue(Token token) {
         String raw = token.text();
         return raw.substring(1, raw.length() - 1).replace("''", "'");
@@ -487,7 +436,6 @@ public final class SqlParser {
             return parseCreateTable();
         }
         if (atKeyword("UNIQUE")) {
-            // CREATE UNIQUE INDEX: the UNIQUE modifier belongs to the INDEX.
             expectKeyword("UNIQUE");
             if (!atKeyword("INDEX")) {
                 throw error("Expected INDEX after UNIQUE");
@@ -637,7 +585,6 @@ public final class SqlParser {
         };
     }
 
-    // ---- token helpers -----------------------------------------------------
 
     private Token peek() {
         return at(0);

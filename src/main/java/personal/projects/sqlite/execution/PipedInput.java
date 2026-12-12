@@ -4,9 +4,6 @@ import personal.projects.sqlite.AeroSQL;
 
 import java.util.Scanner;
 
-/**
- * Non-interactive REPL fallback using Scanner (for piped stdin / no console).
- */
 public class PipedInput implements ExecutionMode {
 
     @Override

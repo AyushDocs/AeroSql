@@ -1,21 +1,18 @@
 package personal.projects.sqlite.commands;
 
-/**
- * Enum-based command result: SUCCESS or FAILURE, each carrying an output string.
- * Use {@code CommandResult.SUCCESS.output("msg")} to create results.
- */
+import lombok.Getter;
+import lombok.experimental.Accessors;
+
 public enum CommandResult {
     SUCCESS, FAILURE;
 
+    @Getter
+    @Accessors(fluent = true)
     private String output;
 
     public CommandResult output(String output) {
         this.output = output;
         return this;
-    }
-
-    public String output() {
-        return output;
     }
 
     public boolean isSuccess() {

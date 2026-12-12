@@ -14,14 +14,14 @@ class LexerTest {
         List<Token> tokens = Lexer.tokenize("SELECT * FROM t WHERE a = 1;");
         List<TokenKind> kinds = tokens.stream().map(Token::kind).toList();
         assertEquals(List.of(
-                TokenKind.IDENT,   // SELECT
+                TokenKind.IDENT,
                 TokenKind.STAR,
-                TokenKind.IDENT,   // FROM
-                TokenKind.IDENT,   // t
-                TokenKind.IDENT,   // WHERE
-                TokenKind.IDENT,   // a
+                TokenKind.IDENT,
+                TokenKind.IDENT,
+                TokenKind.IDENT,
+                TokenKind.IDENT,
                 TokenKind.EQ,
-                TokenKind.NUMBER,  // 1
+                TokenKind.NUMBER,
                 TokenKind.SEMI,
                 TokenKind.EOF), kinds);
         assertEquals("SELECT", tokens.get(0).text());

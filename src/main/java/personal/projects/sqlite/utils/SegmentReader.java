@@ -3,11 +3,10 @@ package personal.projects.sqlite.utils;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 
-/**
- * A high-performance reader powered by a {@link ByteBuffer}.
- * Handles big-endian reads and SQLite varints type-safely.
- */
+import lombok.Getter;
+
 public class SegmentReader {
+    @Getter
     private long offset;
     private final ByteBuffer buffer;
 
@@ -61,9 +60,6 @@ public class SegmentReader {
         return val;
     }
 
-    /**
-     * Reads an n-byte (1-8) big-endian signed integer. Sign-extends the result.
-     */
     public long readSignedIntN(int n) {
         long val = 0;
         for (int i = 0; i < n; i++) {
@@ -87,10 +83,6 @@ public class SegmentReader {
         return result;
     }
 
-    /**
-     * Reads a SQLite varint (1-9 bytes).
-     * Returns a long as varints can represent 64-bit values.
-     */
     public long readVarInt() {
         long result = 0;
         for (int i = 0; i < 8; i++) {
@@ -98,12 +90,7 @@ public class SegmentReader {
             result = (result << 7) | (b & 0x7F);
             if ((b & 0x80) == 0) return result;
         }
-        // 9th byte is special: all 8 bits are data
         return (result << 8) | readByte();
-    }
-
-    public long getOffset() {
-        return this.offset;
     }
 
     public boolean hasRemaining() {

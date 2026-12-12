@@ -2,13 +2,6 @@ package personal.projects.sqlite.parser;
 
 import java.util.List;
 
-/**
- * A parsed {@code CREATE TABLE} statement.
- *
- * @param name        table name
- * @param columns     column definitions in declaration order
- * @param ifNotExists true when {@code IF NOT EXISTS} was given
- */
 public record CreateTableStatement(String name, List<ColumnDef> columns, boolean ifNotExists)
         implements Statement {
 
@@ -21,7 +14,6 @@ public record CreateTableStatement(String name, List<ColumnDef> columns, boolean
         return "CREATE";
     }
 
-    /** Renders the statement back as SQL text (used for schema records). */
     public String toSql() {
         StringBuilder sb = new StringBuilder("CREATE TABLE ").append(name).append(" (");
         for (int i = 0; i < columns.size(); i++) {

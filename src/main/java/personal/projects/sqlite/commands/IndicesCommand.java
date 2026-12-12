@@ -4,10 +4,6 @@ import personal.projects.sqlite.entities.BTreeReader;
 import java.util.List;
 import java.util.stream.Collectors;
 
-/**
- * List all indices in the database or for a specific table.
- * Usage: .indices [table_name]
- */
 public class IndicesCommand implements Command {
 
     @Override
@@ -19,7 +15,7 @@ public class IndicesCommand implements Command {
     public CommandResult execute(CommandContext context) {
         BTreeReader reader = context.reader();
         List<BTreeReader.Row> schemaRows = reader.readTable(1);
-        
+
         String filterTable = context.parameters().isEmpty() ? null : context.parameters().get(0);
 
         List<String> indices = schemaRows.stream()

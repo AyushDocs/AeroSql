@@ -43,10 +43,6 @@ public class CreateTableHandler {
         return CommandResult.SUCCESS.output("Table " + tableName + " created.");
     }
 
-    /**
-     * Executes a parsed {@link CreateTableStatement} produced by
-     * {@link personal.projects.sqlite.parser.SqlParser}.
-     */
     public CommandResult execute(CommandContext context, CreateTableStatement statement) {
         String tableName = statement.name();
         List<String> columnNames = new ArrayList<>();

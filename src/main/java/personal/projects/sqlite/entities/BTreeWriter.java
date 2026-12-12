@@ -12,14 +12,6 @@ import java.util.Set;
 
 import personal.projects.sqlite.utils.SegmentReader;
 
-/**
- * Handles writing rows to B-Tree pages.
- *
- * <p>Table b-trees are modified in place with a recursive insert that splits
- * full pages and allocates new pages from the database file. Index b-trees are
- * rebuilt from scratch on every insert so the key ordering always matches
- * SQLite's comparison rules exactly.</p>
- */
 public class BTreeWriter {
 
     private final Database database;
@@ -30,30 +22,22 @@ public class BTreeWriter {
         this.pageSize = database.pageSize;
     }
 
-    /**
-     * The buffer backing this writer. Resolved on every access so a file-growth
-     * re-map performed by {@link Database#allocatePage()} is picked up mid-operation —
-     * a cached buffer would silently write into the abandoned mapping.
-     */
     private ByteBuffer buf() {
         return database.memoryMap;
     }
 
-    /** Allocates a fresh page and initializes it as an empty table leaf. */
     public int createTableRoot() {
         int pageNo = database.allocatePage();
         rewriteTableLeaf(pageNo, List.of());
         return pageNo;
     }
 
-    /** Allocates a fresh page and initializes it as an empty index leaf. */
     public int createIndexRoot() {
         int pageNo = database.allocatePage();
         rewriteIndexLeaf(pageNo, List.of());
         return pageNo;
     }
 
-    /** Returns true when an index already contains the given column values (used for UNIQUE checks). */
     public synchronized boolean indexHasKeyPrefix(int rootPage, List<Object> keyValues) {
         byte[] key = encodeRecord(keyValues);
         int keyColumns = countSerialTypes(key);
@@ -77,9 +61,7 @@ public class BTreeWriter {
         return count;
     }
 
-    // ============================ TABLE b-tree ============================
 
-    /** Inserts a row into the table rooted at {@code rootPage} and returns the assigned rowid. */
     public synchronized long insertRow(int rootPage, List<Object> values) {
         long rowId = nextRowId(rootPage);
         insertRowWithId(rootPage, rowId, values);
@@ -102,10 +84,8 @@ public class BTreeWriter {
 
     private record TableSplit(int newPage, long splitRowId) {}
 
-    /** The parent-page state after folding in a child split: cells, new right-most child and the added cell. */
     private record TableInteriorUpdate(List<TableInteriorCell> cells, int rightMost, byte[] addedCell) {}
 
-    /** Returns a split to propagate up the tree, or null when the cell was inserted without splitting. */
     private TableSplit insertTable(int pageNo, long rowId, byte[] payload) {
         PageType type = pageType(pageNo);
         if (type == PageType.LEAF_TABLE) {
@@ -129,7 +109,6 @@ public class BTreeWriter {
         return splitTableInterior(pageNo, update);
     }
 
-    /** Splits a full leaf page in two, keeping the left half on the original page. */
     private TableSplit splitTableLeaf(int pageNo, long newRowId, byte[] newPayload) {
         List<TableLeafCell> cells = readTableLeafCells(pageNo);
         cells.add(new TableLeafCell(newRowId, newPayload));
@@ -145,15 +124,6 @@ public class BTreeWriter {
         return new TableSplit(newPage, right.get(0).rowId());
     }
 
-    /**
-     * Computes how a child split is reflected in its parent. A table interior
-     * cell holds the largest rowid of its left child's subtree, so the cell for
-     * the splitted child keeps pointing at the left half with its key reduced to
-     * {@code splitRowId - 1}, and the right half becomes a new cell inserted
-     * immediately after it, keyed by the child's previous separator. When the
-     * splitted child was the right-most child it is demoted to the final cell and
-     * the new right half takes over the right-most pointer.
-     */
     private TableInteriorUpdate tableInteriorUpdate(int pageNo, int oldChild, TableSplit split) {
         List<TableInteriorCell> cells = readTableInteriorCells(pageNo);
         long leftMax = split.splitRowId() - 1;
@@ -177,13 +147,10 @@ public class BTreeWriter {
         rewriteTableInterior(pageNo, update.cells(), update.rightMost());
     }
 
-    /** Splits a full interior page that already includes the pending child-split update. */
     private TableSplit splitTableInterior(int pageNo, TableInteriorUpdate update) {
         List<TableInteriorCell> cells = update.cells();
         int mid = cells.size() / 2;
         List<TableInteriorCell> left = new ArrayList<>(cells.subList(0, mid));
-        // cells[mid] is promoted to the left page's right-most pointer, so it must
-        // NOT also be written as a cell on the right page (no duplicate child refs).
         List<TableInteriorCell> right = new ArrayList<>(cells.subList(mid + 1, cells.size()));
 
         int leftRightMost = cells.get(mid).childPage();
@@ -192,15 +159,9 @@ public class BTreeWriter {
         rewriteTableInterior(pageNo, left, leftRightMost);
         int newPage = database.allocatePage();
         rewriteTableInterior(newPage, right, rightRightMost);
-        // Left page's largest rowid is held by its new right-most pointer.
         return new TableSplit(newPage, cells.get(mid).keyRowId() + 1);
     }
 
-    /**
-     * Turns the root page into an interior page after a root split. Both child
-     * halves must live on fresh pages because the root page is reused for the
-     * interior header/cells.
-     */
     private void splitRootAsInterior(int rootPage, TableSplit split) {
         PageType type = pageType(rootPage);
         int leftPage = database.allocatePage();
@@ -237,16 +198,7 @@ public class BTreeWriter {
         return fitsCell(pageNo, headerLen(PageType.INTERIOR_TABLE), update.addedCell().length);
     }
 
-    // ============================ Row deletion and replacement ============================
 
-    /**
-     * Removes the rows with the given rowids from the table b-tree, in place: each row's
-     * leaf drops its cell and is rewritten. Interior separator keys may reference a removed
-     * rowid; they remain valid conservative bounds (left-child rowids stay &le; key, and
-     * right-child rowids stay &gt; key), so search routing is unaffected.
-     *
-     * @return how many rows were actually found and removed
-     */
     public synchronized int deleteRows(int rootPage, Set<Long> rowIds) {
         if (rowIds.isEmpty()) return 0;
         Map<Integer, List<Long>> byLeaf = new HashMap<>();
@@ -267,13 +219,6 @@ public class BTreeWriter {
         return removed;
     }
 
-    /**
-     * Replaces an existing row's values under the same rowid. The new payload is rewritten
-     * into the row's leaf when it still fits; otherwise the old cell is dropped and the row
-     * is re-inserted through the normal path, which splits pages as needed.
-     *
-     * @throws IllegalStateException if the rowid is not present in the table
-     */
     public synchronized void replaceRow(int rootPage, long rowId, List<Object> newValues) {
         int leaf = leafPageForRow(rootPage, rowId);
         List<TableLeafCell> cells = readTableLeafCells(leaf);
@@ -296,8 +241,6 @@ public class BTreeWriter {
             database.bumpChangeCounter();
             return;
         }
-        // The new payload does not fit this leaf: drop the old cell first, then re-insert
-        // through the split path so the b-tree stays balanced.
         List<TableLeafCell> without = new ArrayList<>(cells);
         without.remove(idx);
         rewriteTableLeaf(leaf, without);
@@ -308,27 +251,12 @@ public class BTreeWriter {
         database.bumpChangeCounter();
     }
 
-    /**
-     * Puts the tree rooted at {@code rootPage} on the database's free-page set so
-     * {@link Database#allocatePage()} reuses those pages instead of growing the file.
-     * Only {@code DROP TABLE/INDEX} uses this today.
-     */
     public synchronized void freeTree(int rootPage) {
         BTreeReader reader = new BTreeReader(buf(), pageSize);
         database.freePages().addAll(reader.allPageNumbers(rootPage));
         database.bumpChangeCounter();
     }
 
-    /**
-     * Rebuilds an index b-tree from index entries derived from {@code rows} — the maintenance
-     * path used after UPDATE/DELETE so an index never goes stale. Reuses the pages the index
-     * already owns and allocates more only when the rebuilt tree needs them.
-     *
-     * @param indexRootPage root page of the index b-tree (from sqlite_master)
-     * @param rows          the table's rows after the modification
-     * @param indexColumns  the indexed column names, in key order
-     * @param tableColumns  the table's declared column names, for resolving {@code indexColumns}
-     */
     public synchronized void rebuildIndexFromRows(int indexRootPage, List<BTreeReader.Row> rows,
                                                    List<String> indexColumns, List<String> tableColumns) {
         List<byte[]> records = new ArrayList<>();
@@ -342,7 +270,7 @@ public class BTreeWriter {
                 int idx = indexOfColumn(tableColumns, col);
                 fullKey.add(idx >= 0 && idx < row.columns().size() ? row.columns().get(idx) : null);
             }
-            fullKey.add(row.rowId());   // the rowid is always the index key's trailing field
+            fullKey.add(row.rowId());
             records.add(encodeRecord(fullKey));
         }
         records.sort(BTreeWriter::compareRecords);
@@ -361,7 +289,6 @@ public class BTreeWriter {
         return page;
     }
 
-    /** True when rewriting {@code cells} into the leaf would pack them without overlapping the pointer array. */
     private boolean fitsRewrittenLeaf(int pageNo, List<TableLeafCell> cells) {
         long used = btreeHeaderOffset(pageNo) + headerLen(PageType.LEAF_TABLE) + 2L * cells.size();
         for (TableLeafCell cell : cells) {
@@ -377,9 +304,7 @@ public class BTreeWriter {
         return -1;
     }
 
-    // ============================ INDEX b-tree ============================
 
-    /** Inserts an entry into a table index: the indexed column values plus the rowid as the last key field. */
     public synchronized void insertIndexKey(int rootPage, List<Object> keyValues, long rowId) {
         List<Object> fullKey = new ArrayList<>(keyValues);
         fullKey.add(rowId);
@@ -394,10 +319,6 @@ public class BTreeWriter {
         database.bumpChangeCounter();
     }
 
-    /**
-     * Collects every index entry reachable from {@code pageNo}: leaf records and the boundary
-     * separator records stored in interior cells (each is a real entry, stored exactly once).
-     */
     private void collectIndexRecords(int pageNo, List<byte[]> out) {
         PageType type = pageType(pageNo);
         if (type == PageType.LEAF_INDEX) {
@@ -426,24 +347,15 @@ public class BTreeWriter {
         throw new IllegalStateException("Unexpected page type " + type + " on index page " + pageNo);
     }
 
-    /** Rebuilds the entire index b-tree so its keys stay perfectly ordered. Reuses existing page numbers. */
     private void rebuildIndex(int rootPage, List<byte[]> records) {
         List<Integer> pool = new ArrayList<>();
         collectIndexPages(rootPage, pool);
         int buildRoot = buildNode(pool, records);
         if (buildRoot != rootPage) {
-            // The pool was empty (no reusable page); the built root must live at rootPage.
             throw new IllegalStateException("Index rebuild lost its root page");
         }
     }
 
-    /**
-     * Rebuilds an index subtree over {@code records} (sorted), storing each record exactly once.
-     * SQLite's index b-trees store every key exactly once across the whole tree: leaf nodes hold
-     * records, and interior cells hold the boundary ("separator") record between consecutive
-     * children, which is removed from its child's leaf so it is never duplicated. Mirrors the
-     * way SQLite promotes a cell out of a full page during a split.
-     */
     private int buildNode(List<Integer> pool, List<byte[]> records) {
         int myPage = takePage(pool);
         if (recordsFitOneLeaf(records)) {
@@ -462,7 +374,6 @@ public class BTreeWriter {
         return buildInteriorLevel(pool, children, myPage);
     }
 
-    /** Builds interior levels above {@code children}; the topmost node is written to {@code topPage}. */
     private int buildInteriorLevel(List<Integer> pool, List<IndexEntry> children, int topPage) {
         if (partitionIntoInteriors(children).size() == 1) {
             rewriteIndexInterior(topPage, children);
@@ -478,11 +389,6 @@ public class BTreeWriter {
         return buildInteriorLevel(pool, next, topPage);
     }
 
-    /**
-     * Partitions sorted {@code records} into leaf groups. Between consecutive groups the record
-     * immediately following the group's last cell is promoted out of the leaves to become the
-     * interior separator, so it is stored exactly once and never duplicated in a leaf.
-     */
     private void partitionLeafGroups(List<byte[]> records, List<List<byte[]>> groups, List<byte[]> seps) {
         int i = 0;
         int n = records.size();
@@ -494,9 +400,6 @@ public class BTreeWriter {
                 long cellSize = varintLen(r.length) + r.length;
                 if (cellSize + 2 + used > pageSize && !group.isEmpty()) {
                     if (i == n - 1) {
-                        // The overflowing record is the final one, so it cannot be promoted as a
-                        // separator (there would be no following leaf). Instead promote the group's
-                        // own last cell and let the final record form its own trailing leaf.
                         byte[] lastCell = group.remove(group.size() - 1);
                         seps.add(lastCell);
                     } else {
@@ -523,7 +426,6 @@ public class BTreeWriter {
         return true;
     }
 
-    /** Partitions children into interior-node groups; the last child of each group holds the promoted separator. */
     private List<List<IndexEntry>> partitionIntoInteriors(List<IndexEntry> children) {
         List<List<IndexEntry>> groups = new ArrayList<>();
         List<IndexEntry> current = new ArrayList<>();
@@ -565,12 +467,7 @@ public class BTreeWriter {
         return database.allocatePage();
     }
 
-    // ============================ Record encoding ============================
 
-    /**
-     * Encodes a list of values as a SQLite record: a varint header-size prefix,
-     * one varint serial type per column, then the raw column bodies.
-     */
     public byte[] encodeRecord(List<Object> values) {
         List<Byte> header = new ArrayList<>();
         List<Byte> body = new ArrayList<>();
@@ -598,15 +495,14 @@ public class BTreeWriter {
                 header.addAll(toList(encodeVarInt(7)));
                 body.addAll(toList(longToBytesBE(Double.doubleToRawLongBits(f.doubleValue()))));
             } else if (val instanceof byte[] blob) {
-                // Store raw blob
-                header.addAll(toList(encodeVarInt(blob.length * 2 + 12))); // blob serial type
+                header.addAll(toList(encodeVarInt(blob.length * 2 + 12)));
                 body.addAll(toList(blob));
             } else {
                 throw new IllegalArgumentException("Unsupported value type: " + val.getClass().getName());
             }
         }
 
-        int headerSize = header.size() + 1; // assumes the header-size varint fits in a single byte
+        int headerSize = header.size() + 1;
         byte[] headerSizeVar = encodeVarInt(headerSize);
         if (headerSizeVar.length != 1) {
             headerSize = header.size() + headerSizeVar.length;
@@ -621,7 +517,6 @@ public class BTreeWriter {
         return result;
     }
 
-    /** Returns {serialType, byteCount} for the smallest encoding of the given integer. */
     private int[] minimalIntegerSerialType(long v) {
         if (v >= -128 && v <= 127) return new int[]{1, 1};
         if (v >= -32768 && v <= 32767) return new int[]{2, 2};
@@ -656,7 +551,6 @@ public class BTreeWriter {
         return list;
     }
 
-    // ============================ Page primitives ============================
 
     private record TableLeafCell(long rowId, byte[] payload) {}
     private record TableInteriorCell(int childPage, long keyRowId) {}
@@ -766,7 +660,6 @@ public class BTreeWriter {
         return pos;
     }
 
-    /** Writes a cell into the page's content area and inserts its pointer at the given position. */
     private void insertCellAt(int pageNo, int pos, byte[] cell) {
         int hdr = btreeHeaderOffset(pageNo);
         int pageStart = (int) pageStart(pageNo);
@@ -778,7 +671,6 @@ public class BTreeWriter {
             buf().put(pageStart + newOff + i, cell[i]);
         }
 
-        // Shift the pointer array to make room at position `pos`, then insert the new pointer.
         for (int i = n; i > pos; i--) {
             int ptrIdx = pageStart + hdr + pointerBase(pageNo) + i * 2;
             buf().putShort(ptrIdx, buf().getShort(ptrIdx - 2));
@@ -864,12 +756,6 @@ public class BTreeWriter {
         buf().putShort(pageStart + hdr + 5, (short) cs);
     }
 
-    /**
-     * Writes an interior index page. Each cell pairs the left child page number with that child's
-     * separator: the boundary record that comes immediately after the child's subtree in sort order
-     * (and immediately before the next child's subtree). The separator is a real index entry that is
-     * stored ONLY here, never duplicated in a child leaf. The last child is the right-most pointer.
-     */
     private void rewriteIndexInterior(int pageNo, List<IndexEntry> children) {
         zeroPageContent(pageNo);
         int hdr = btreeHeaderOffset(pageNo);
@@ -900,20 +786,11 @@ public class BTreeWriter {
         buf().putShort(pageStart + hdr + 5, (short) cs);
     }
 
-    // ============================ Key comparison ============================
 
-    /**
-     * Compares two SQLite records using SQLite's default (binary) sort order:
-     * NULL &lt; INTEGER/REAL &lt; TEXT &lt; BLOB, column by column.
-     */
     public static int compareRecords(byte[] a, byte[] b) {
         return compareRecords(a, b, Integer.MAX_VALUE);
     }
 
-    /**
-     * Compares two SQLite records using SQLite's default (binary) sort order:
-     * NULL &lt; INTEGER/REAL &lt; TEXT &lt; BLOB, column by column, limited to {@code maxColumns}.
-     */
     public static int compareRecords(byte[] a, byte[] b, int maxColumns) {
         SegmentReader ra = new SegmentReader(java.nio.ByteBuffer.wrap(a));
         SegmentReader rb = new SegmentReader(java.nio.ByteBuffer.wrap(b));
@@ -933,7 +810,7 @@ public class BTreeWriter {
 
     private static List<Integer> readSerialTypes(SegmentReader r, int headerSize) {
         List<Integer> types = new ArrayList<>();
-        long headerEnd = r.getOffset() + (headerSize - 1); // minus the header-size varint itself
+        long headerEnd = r.getOffset() + (headerSize - 1);
         while (r.getOffset() < headerEnd) {
             types.add((int) r.readVarInt());
         }
@@ -944,7 +821,7 @@ public class BTreeWriter {
         int ca = typeClass(ta);
         int cb = typeClass(tb);
         if (ca != cb) return Integer.compare(ca, cb);
-        if (ca == 0) return 0; // both NULL
+        if (ca == 0) return 0;
 
         if (ca == 1) {
             boolean ia = isInteger(ta);
@@ -969,7 +846,7 @@ public class BTreeWriter {
     private static int typeClass(int type) {
         if (type == 0) return 0;
         if (type <= 9) return 1;
-        return type % 2 == 0 ? 3 : 2; // even = BLOB, odd = TEXT
+        return type % 2 == 0 ? 3 : 2;
     }
 
     private static boolean isInteger(int type) {
@@ -1016,7 +893,6 @@ public class BTreeWriter {
         };
     }
 
-    // ============================ Varints ============================
 
     private byte[] encodeVarInt(long value) {
         if (value < 0) throw new IllegalArgumentException("varint cannot encode negative values: " + value);

@@ -4,9 +4,6 @@ import personal.projects.sqlite.entities.BTreeReader;
 import java.util.List;
 import java.util.stream.Collectors;
 
-/**
- * Command to list all tables in the database.
- */
 public class TablesCommand implements Command {
 
     @Override
@@ -18,7 +15,7 @@ public class TablesCommand implements Command {
     public CommandResult execute(CommandContext context) {
         BTreeReader reader = context.reader();
         List<BTreeReader.Row> schemaRows = reader.readTable(1);
-        
+
         String tableList = schemaRows.stream()
             .filter(row -> "table".equals(row.columns().get(0)))
             .map(row -> (String) row.columns().get(1))

@@ -3,29 +3,23 @@ package personal.projects.sqlite.commands;
 import java.util.List;
 import java.util.regex.Pattern;
 
+import lombok.AccessLevel;
+import lombok.RequiredArgsConstructor;
+import lombok.experimental.UtilityClass;
 import personal.projects.sqlite.parser.Expr;
 import personal.projects.sqlite.parser.ExprVisitor;
 
-/**
- * Shared WHERE-clause evaluation for commands that consume parsed statements
- * (SELECT, UPDATE, DELETE). Traversal uses the Visitor pattern — each AST node
- * double-dispatches through {@link Expr#accept(ExprVisitor)}.
- */
-public final class ExprEvaluator {
+@UtilityClass
+public class ExprEvaluator {
 
-    private ExprEvaluator() {}
-
-    /** True when {@code where} matches the row; a null WHERE matches every row. */
     public static boolean matches(Expr where, long rowId, List<Object> columns, List<String> tableColumns) {
         return where == null || where.accept(new WhereEvaluator(rowId, columns, tableColumns));
     }
 
-    /** Evaluates a single expression (e.g. a SET assignment's operand) against the row. */
     public static Object evaluate(Expr expr, long rowId, List<Object> columns, List<String> tableColumns) {
         return expr.accept(new OperandEvaluator(rowId, columns, tableColumns));
     }
 
-    /** Case-insensitive index of {@code name} in {@code columns}, or -1. */
     public static int indexOfColumn(List<String> columns, String name) {
         for (int i = 0; i < columns.size(); i++) {
             if (columns.get(i).equalsIgnoreCase(name)) {
@@ -35,7 +29,6 @@ public final class ExprEvaluator {
         return -1;
     }
 
-    /** Where-clause evaluator: walks the parsed AST via double dispatch. */
     private static final class WhereEvaluator implements ExprVisitor<Boolean> {
         private final OperandEvaluator operands;
 
@@ -79,7 +72,7 @@ public final class ExprEvaluator {
             Object value = node.value().accept(operands);
             Object pattern = node.pattern().accept(operands);
             if (value == null || pattern == null) {
-                return false;   // NULL LIKE ... is NULL — matches nothing, for NOT LIKE too
+                return false;
             }
             boolean matched = like(value.toString(), pattern.toString());
             return node.negated() ? !matched : matched;
@@ -95,7 +88,7 @@ public final class ExprEvaluator {
         public Boolean visit(Expr.InExpr node) {
             Object value = node.value().accept(operands);
             if (value == null) {
-                return false;   // NULL IN (...) is NULL — matches nothing (same for NOT IN)
+                return false;
             }
             boolean matched = false;
             boolean sawNull = false;
@@ -114,7 +107,7 @@ public final class ExprEvaluator {
                 return !node.negated();
             }
             if (sawNull) {
-                return false;   // membership undecidable (NULL in the list) — no match either way
+                return false;
             }
             return node.negated();
         }
@@ -125,24 +118,18 @@ public final class ExprEvaluator {
             Object low = node.low().accept(operands);
             Object high = node.high().accept(operands);
             if (value == null || low == null || high == null) {
-                return false;   // NULL anywhere makes BETWEEN (and NOT BETWEEN) NULL
+                return false;
             }
             boolean inside = compareOperands(value, low, ">=") && compareOperands(value, high, "<=");
             return node.negated() ? !inside : inside;
         }
     }
 
-    /** Operand evaluator: resolves columns against the table columns and returns literals as-is. */
+    @RequiredArgsConstructor(access = AccessLevel.PACKAGE)
     private static final class OperandEvaluator implements ExprVisitor<Object> {
         private final long rowId;
         private final List<Object> columns;
         private final List<String> tableColumns;
-
-        OperandEvaluator(long rowId, List<Object> columns, List<String> tableColumns) {
-            this.rowId = rowId;
-            this.columns = columns;
-            this.tableColumns = tableColumns;
-        }
 
         @Override
         public Object visit(Expr.ColumnExpr node) {

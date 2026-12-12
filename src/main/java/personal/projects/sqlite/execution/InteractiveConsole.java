@@ -4,9 +4,6 @@ import personal.projects.sqlite.AeroSQL;
 
 import java.io.Console;
 
-/**
- * Interactive console REPL using System.console().
- */
 public class InteractiveConsole implements ExecutionMode {
 
     private static final String RESET = "\u001B[0m";

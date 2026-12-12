@@ -18,11 +18,6 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
-/**
- * Writer-level tests that exercise the table/index b-trees directly —
- * leaf splits, in-place deletes, row rewrites and index maintenance —
- * without going through SQL parsing.
- */
 class BTreeWriterTest {
 
     private Path dbDir;
@@ -56,7 +51,7 @@ class BTreeWriterTest {
     void insertsAcrossLeafSplitsAndReadsBackAllRows() {
         int root = writer.createTableRoot();
 
-        int count = 400;   // far beyond one leaf page -> interior pages + splits
+        int count = 400;
         for (int i = 1; i <= count; i++) {
             writer.insertRowWithId(root, i, List.of((long) i, "row-" + i));
         }
@@ -99,7 +94,6 @@ class BTreeWriterTest {
             assertFalse(doomed.contains(row.rowId()), "deleted row survived: " + row.rowId());
         }
 
-        // Rows fetched by id reflect the deletion too.
         assertNull(reader.readRowById(root, 1L));
         assertNotNull(reader.readRowById(root, 3L));
     }
@@ -125,20 +119,15 @@ class BTreeWriterTest {
             writer.insertRowWithId(root, i, List.of(i, "value-" + i));
         }
 
-        // Shorter value: fits the existing cell, rewritten in place.
         writer.replaceRow(root, 50, List.of(50L, "x"));
         assertEquals(List.of(50L, "x"), reader.readRowById(root, 50L).columns());
 
-        // Much longer value: does not fit the old cell (and would not fit in place in
-        // the packed leaf), so the row is removed and re-inserted, possibly landing
-        // on a different leaf. 800 bytes stays well within a 4096-byte page.
         String huge = "z".repeat(800);
         writer.replaceRow(root, 50, List.of(50L, huge));
         BTreeReader.Row rewritten = reader.readRowById(root, 50L);
         assertNotNull(rewritten);
         assertEquals(List.of(50L, huge), rewritten.columns());
 
-        // Everything else is untouched.
         List<BTreeReader.Row> rows = read(root);
         assertEquals(200, rows.size());
         assertEquals(List.of(51L, "value-51"), reader.readRowById(root, 51L).columns());
@@ -150,7 +139,7 @@ class BTreeWriterTest {
         int indexRoot = writer.createIndexRoot();
 
         for (long i = 1; i <= 250; i++) {
-            long key = i % 25;   // many duplicate index keys, each with its own rowid
+            long key = i % 25;
             writer.insertIndexKey(indexRoot, List.of(key), i);
             writer.insertRowWithId(tableRoot, i, List.of(key));
         }
@@ -164,7 +153,6 @@ class BTreeWriterTest {
 
         byte[] bound = writer.encodeRecord(List.of(7L));
         List<Long> atMost = reader.searchIndex(indexRoot, bound, 1, "<=");
-        // keys 1..7 appear 10x each (i%25) plus key 0 10x -> 80 entries at most 7.
         assertEquals(80, atMost.size());
         assertTrue(atMost.containsAll(hits));
     }
@@ -192,7 +180,6 @@ class BTreeWriterTest {
             rows.add(new BTreeReader.Row(i, List.of(key)));
         }
 
-        // One index built key-by-key as rows arrive, one rebuilt from the row set.
         int directRoot = writer.createIndexRoot();
         for (BTreeReader.Row row : rows) {
             writer.insertIndexKey(directRoot, row.columns(), row.rowId());
@@ -214,7 +201,7 @@ class BTreeWriterTest {
     @Test
     void freeTreeAddsTreePagesForAllocatePageReuse() {
         int root = writer.createTableRoot();
-        for (long i = 1; i <= 3000; i++) {   // large enough to force interior pages
+        for (long i = 1; i <= 3000; i++) {
             writer.insertRowWithId(root, i, List.of(i));
         }
 
@@ -226,7 +213,6 @@ class BTreeWriterTest {
                 "a 3000-row tree should free multiple pages, got " + freed);
         assertTrue(db.freePages().contains(root), "the root page itself is in the set");
 
-        // allocatePage prefers freed pages instead of growing the file.
         int reused = db.allocatePage();
         assertEquals(pagesBefore, db.pageCount, "pageCount must not grow when reusing free pages");
         assertEquals(freed - 1, db.freePages().size());
@@ -235,8 +221,6 @@ class BTreeWriterTest {
 
     @Test
     void standaloneReaderViewsTheDatabaseMappingDirectly() {
-        // A BTreeReader built straight from the mapped buffer (no Database wrapper,
-        // as used by tests and tools) sees exactly what the writer produced.
         int root = writer.createTableRoot();
         writer.insertRowWithId(root, 1, List.of("hello"));
 

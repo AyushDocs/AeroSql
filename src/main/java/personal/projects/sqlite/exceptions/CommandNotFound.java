@@ -1,7 +1,7 @@
 package personal.projects.sqlite.exceptions;
 
+import lombok.experimental.StandardException;
+
+@StandardException
 public class CommandNotFound extends RuntimeException {
-    public CommandNotFound(String message) {
-        super(message);
-    }
 }

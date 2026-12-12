@@ -9,10 +9,6 @@ import personal.projects.sqlite.parser.SqlParser;
 import personal.projects.sqlite.parser.Statement;
 import personal.projects.sqlite.parser.UpdateStatement;
 
-/**
- * Handles UPDATE statements: rewrites the values of every row matching the
- * WHERE clause, then rebuilds each index on the table so it never goes stale.
- */
 public class UpdateCommand implements Command {
 
     @Override
@@ -20,10 +16,6 @@ public class UpdateCommand implements Command {
         return "UPDATE";
     }
 
-    /**
-     * Legacy entry point: parses the raw command line with {@link SqlParser} and
-     * delegates to {@link #execute(CommandContext, Statement)}.
-     */
     @Override
     public CommandResult execute(CommandContext context) {
         List<Statement> statements = SqlParser.parse(getName() + " " + String.join(" ", context.parameters()));
@@ -45,7 +37,6 @@ public class UpdateCommand implements Command {
         TableSchema schema = TableSchema.resolve(context.reader(), update.table());
         List<String> tableColumns = schema.columns();
 
-        // Validate the assignment targets before touching any row.
         for (UpdateStatement.Assignment assignment : update.assignments()) {
             if ("rowid".equalsIgnoreCase(assignment.column())) {
                 return CommandResult.FAILURE.output("Updating rowid is not supported");
@@ -57,8 +48,6 @@ public class UpdateCommand implements Command {
 
         List<BTreeReader.Row> rows = context.reader().readTable(schema.rootPage());
 
-        // Compute the post-update row set first so UNIQUE constraints can be
-        // checked against the final state before anything is written.
         List<BTreeReader.Row> updatedRows = new ArrayList<>(rows.size());
         List<BTreeReader.Row> changedRows = new ArrayList<>();
         for (BTreeReader.Row row : rows) {
@@ -92,7 +81,6 @@ public class UpdateCommand implements Command {
         return CommandResult.SUCCESS.output(count + (count == 1 ? " row updated" : " rows updated"));
     }
 
-    /** Checks every UNIQUE index against the final row set; returns null when all pass. */
     private String findUniqueViolation(BTreeWriter writer, TableSchema schema, List<BTreeReader.Row> finalRows) {
         for (TableSchema.Index index : schema.indexes()) {
             if (!index.unique()) continue;
@@ -108,7 +96,7 @@ public class UpdateCommand implements Command {
                     hasNull |= value == null;
                     key.add(value);
                 }
-                if (hasNull) continue;   // SQL UNIQUE allows multiple NULLs
+                if (hasNull) continue;
                 keys.add(writer.encodeRecord(key));
             }
             keys.sort(BTreeWriter::compareRecords);

@@ -243,7 +243,6 @@ class SqlParserTest {
         assertNull(plain.limit());
         assertNull(plain.offset());
 
-        // SQLite's "LIMIT offset, count" legacy form.
         SelectStatement commaForm = (SelectStatement) SqlParser.parse("SELECT * FROM t LIMIT 5, 10").get(0);
         assertEquals(10L, commaForm.limit());
         assertEquals(5L, commaForm.offset());
@@ -290,7 +289,6 @@ class SqlParserTest {
         SelectStatement notBetween = (SelectStatement) SqlParser.parse("SELECT * FROM t WHERE a NOT BETWEEN 1 AND 5").get(0);
         assertTrue(assertInstanceOf(Expr.BetweenExpr.class, notBetween.where()).negated());
 
-        // BETWEEN bounds may be column references.
         SelectStatement cols = (SelectStatement) SqlParser.parse("SELECT * FROM t WHERE a BETWEEN b AND c").get(0);
         Expr.BetweenExpr cb = assertInstanceOf(Expr.BetweenExpr.class, cols.where());
         assertEquals(new ColumnExpr("b"), cb.low());
@@ -310,19 +308,16 @@ class SqlParserTest {
 
     @Test
     void parsesParenthesizedWhereGroups() {
-        // Parentheses override AND/OR precedence: (a=1 OR a=2) AND b='x'
         SelectStatement grouped = (SelectStatement) SqlParser.parse(
                 "SELECT * FROM t WHERE (a = 1 OR a = 2) AND b = 'x'").get(0);
         Expr.AndExpr and = assertInstanceOf(Expr.AndExpr.class, grouped.where());
         assertInstanceOf(Expr.OrExpr.class, and.left());
         assertInstanceOf(Expr.ComparisonExpr.class, and.right());
 
-        // Without the parens the same text parses as OR on top (precedence differs).
         SelectStatement ungrouped = (SelectStatement) SqlParser.parse(
                 "SELECT * FROM t WHERE a = 1 OR a = 2 AND b = 'x'").get(0);
         assertInstanceOf(Expr.OrExpr.class, ungrouped.where());
 
-        // Redundant and NOT (...) groupings.
         SelectStatement nested = (SelectStatement) SqlParser.parse(
                 "SELECT * FROM t WHERE ((a = 1))").get(0);
         assertInstanceOf(Expr.ComparisonExpr.class, nested.where());
@@ -366,7 +361,6 @@ class SqlParserTest {
 
     @Test
     void parsesUpdateWithColumnOperand() {
-        // A bare identifier on the SET right-hand side is a column reference (SQLite semantics).
         UpdateStatement stmt = (UpdateStatement) SqlParser.parse("UPDATE t SET b = a").get(0);
         assertEquals(new ColumnExpr("a"), stmt.assignments().get(0).value());
     }

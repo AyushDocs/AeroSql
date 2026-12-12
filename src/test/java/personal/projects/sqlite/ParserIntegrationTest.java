@@ -20,10 +20,6 @@ import personal.projects.sqlite.entities.Database;
 import personal.projects.sqlite.parser.SqlParser;
 import personal.projects.sqlite.parser.Statement;
 
-/**
- * End-to-end tests: parsed statements executed through
- * {@link Database#execute(Statement)} against a fresh database file.
- */
 class ParserIntegrationTest {
 
     @TempDir
@@ -41,7 +37,6 @@ class ParserIntegrationTest {
         return result;
     }
 
-    /** Strips ANSI color escapes so digit-position assertions see only table content. */
     private static String plain(String s) {
         return s.replaceAll("\\[[0-9;]*m", "");
     }
@@ -81,7 +76,6 @@ class ParserIntegrationTest {
             CommandResult indexResult = exec(db, "CREATE INDEX idx_a ON t (a)");
             assertTrue(indexResult.output().contains("idx_a"), indexResult.output());
 
-            // The index is registered in the schema b-tree.
             BTreeReader reader = new BTreeReader(db.memoryMap, db.pageSize);
             var indexEntry = reader.readTable(1).stream()
                     .filter(row -> "index".equals(row.columns().get(0)))
@@ -91,7 +85,6 @@ class ParserIntegrationTest {
             CommandResult result = exec(db, "SELECT * FROM t WHERE a = 7");
             assertTrue(result.output().contains("seven"), result.output());
 
-            // The index entry itself resolves the row id (the index-driven read path).
             BTreeWriter writer = new BTreeWriter(db);
             int indexRoot = (int) (long) indexEntry.columns().get(3);
             byte[] key = writer.encodeRecord(List.of(7L));
@@ -140,7 +133,6 @@ class ParserIntegrationTest {
             assertTrue(all.output().contains("b"), all.output());
             assertTrue(all.output().contains("c"), all.output());
 
-            // Rowids are assigned sequentially across the batch.
             CommandResult rows = exec(db, "SELECT rowid, a FROM t WHERE a = 3");
             assertTrue(rows.output().contains("3"), rows.output());
         }
@@ -182,13 +174,11 @@ class ParserIntegrationTest {
             exec(db, "CREATE TABLE t (a INTEGER, b TEXT)");
             exec(db, "INSERT INTO t VALUES (1, 'x'), (2, 'x'), (3, 'y'), (4, 'z'), (5, NULL)");
 
-            // DISTINCT collapses the two 'x' rows to one.
             CommandResult distinct = exec(db, "SELECT DISTINCT b FROM t");
             String out = plain(distinct.output());
             assertEquals(1, countOccurrences(out, "x"), out);
             assertTrue(out.contains("y") && out.contains("z"), out);
 
-            // IN / NOT IN on the projected column.
             out = plain(exec(db, "SELECT a FROM t WHERE a IN (2, 4)").output());
             assertTrue(out.contains("2") && out.contains("4"), out);
             assertFalse(out.contains("1") && out.contains("3"), out);
@@ -197,12 +187,10 @@ class ParserIntegrationTest {
             assertTrue(out.contains("1") && out.contains("3") && out.contains("5"), out);
             assertFalse(out.contains("2") || out.contains("4"), out);
 
-            // A NULL in the IN list never matches rows outside the list (SQL three-valued logic).
             out = plain(exec(db, "SELECT a FROM t WHERE a IN (2, NULL)").output());
             assertTrue(out.contains("2"), out);
             assertFalse(out.contains("1"), out);
 
-            // BETWEEN / NOT BETWEEN.
             out = plain(exec(db, "SELECT a FROM t WHERE a BETWEEN 2 AND 4").output());
             assertTrue(out.contains("2") && out.contains("3") && out.contains("4"), out);
             assertFalse(out.contains("1") || out.contains("5"), out);
@@ -249,7 +237,6 @@ class ParserIntegrationTest {
             exec(db, "INSERT INTO t VALUES (7, 1)");
             exec(db, "INSERT INTO t VALUES (8, 2)");
 
-            // b = a copies the column value; a = NULL writes SQL NULL.
             exec(db, "UPDATE t SET b = a WHERE a = 7");
             exec(db, "UPDATE t SET a = NULL WHERE a = 8");
 
@@ -269,11 +256,9 @@ class ParserIntegrationTest {
 
             exec(db, "UPDATE t SET a = 42 WHERE b = 'old'");
 
-            // The rebuilt index resolves the NEW key to the row (index-driven read).
             CommandResult viaIndex = exec(db, "SELECT b FROM t WHERE a = 42");
             assertTrue(viaIndex.output().contains("old"), viaIndex.output());
 
-            // And the OLD key no longer resolves anything.
             CommandResult stale = exec(db, "SELECT b FROM t WHERE a = 1");
             assertTrue(stale.output().contains("Empty set"), stale.output());
         }
@@ -311,10 +296,8 @@ class ParserIntegrationTest {
 
             exec(db, "DELETE FROM t WHERE a = 5");
 
-            // The index no longer resolves the deleted key.
             CommandResult gone = exec(db, "SELECT b FROM t WHERE a = 5");
             assertTrue(gone.output().contains("Empty set"), gone.output());
-            // The surviving key still does.
             CommandResult alive = exec(db, "SELECT b FROM t WHERE a = 6");
             assertTrue(alive.output().contains("six"), alive.output());
         }
@@ -334,7 +317,6 @@ class ParserIntegrationTest {
                     .noneMatch(row -> "index".equals(row.columns().get(0)));
             assertTrue(indexGone, "expected no index entries left in sqlite_master");
 
-            // The table itself is untouched and still queryable.
             CommandResult result = exec(db, "SELECT * FROM t WHERE a = 1");
             assertTrue(result.output().contains("1"), result.output());
         }
@@ -347,29 +329,24 @@ class ParserIntegrationTest {
             exec(db, "CREATE TABLE t (a INTEGER, b TEXT)");
             exec(db, "INSERT INTO t VALUES (1, 'before')");
 
-            // Advance to the edge of the mapped headroom: the next allocation must re-map.
             while ((long) (db.pageCount + 1) * db.pageSize <= db.memoryMap.capacity()) {
                 db.allocatePage();
             }
             long capacityBefore = db.memoryMap.capacity();
             MappedByteBuffer mapBefore = db.memoryMap;
 
-            // CREATE TABLE allocates its root page mid-statement -> triggers the re-map
-            // while the writer/reader of that very statement are live.
             exec(db, "CREATE TABLE t2 (x INTEGER)");
             exec(db, "INSERT INTO t2 VALUES (9)");
 
             assertNotSame(mapBefore, db.memoryMap, "expected the database to be re-mapped");
             assertTrue(db.memoryMap.capacity() > capacityBefore, "mapping should have grown");
 
-            // Pre-growth data and post-growth schema writes are both visible.
             CommandResult before = exec(db, "SELECT b FROM t WHERE a = 1");
             assertTrue(before.output().contains("before"), before.output());
             CommandResult after = exec(db, "SELECT x FROM t2");
             assertTrue(after.output().contains("9"), after.output());
         }
 
-        // Re-open: everything written through the grown mapping persisted to the file.
         try (Database db = Database.open(path)) {
             CommandResult result = exec(db, "SELECT b FROM t");
             assertTrue(result.output().contains("before"), result.output());
@@ -392,7 +369,6 @@ class ParserIntegrationTest {
             exec(db, "DROP TABLE t");
             assertFalse(db.freePages().isEmpty(), "DROP must put the dropped tree on the free set");
 
-            // A new table of the same size must not force the file to grow past pagesBefore.
             exec(db, "CREATE TABLE t2 (a INTEGER)");
             for (long i = 1; i <= 200; i++) {
                 exec(db, "INSERT INTO t2 VALUES (" + i + ")");
@@ -416,13 +392,10 @@ class ParserIntegrationTest {
             BTreeReader reader = new BTreeReader(db.memoryMap, db.pageSize);
             assertTrue(reader.readTable(1).isEmpty(), "expected sqlite_master to be empty");
 
-            // Selecting from a dropped table fails with "no such table".
             List<Statement> statements = SqlParser.parse("SELECT * FROM t");
             assertThrows(Exception.class, () -> db.execute(statements.get(0)));
 
-            // DROP IF EXISTS on a missing table is a no-op success.
             assertTrue(exec(db, "DROP TABLE IF EXISTS t").isSuccess());
-            // Without IF EXISTS it fails.
             List<Statement> again = SqlParser.parse("DROP TABLE t");
             assertFalse(db.execute(again.get(0)).isSuccess(), "expected failure for missing table");
         }

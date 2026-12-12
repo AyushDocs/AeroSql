@@ -6,8 +6,11 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.ServiceLoader;
 
+import lombok.Getter;
+
 public final class CommandRegistry {
     private static final CommandRegistry INSTANCE = new CommandRegistry();
+    @Getter
     private final Map<String, Command> commands;
 
     private CommandRegistry() {
@@ -24,9 +27,5 @@ public final class CommandRegistry {
 
     public Optional<Command> get(String name) {
         return Optional.ofNullable(commands.get(name.toLowerCase()));
-    }
-
-    public Map<String, Command> getCommands() {
-        return commands;
     }
 }

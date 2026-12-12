@@ -8,9 +8,6 @@ import personal.projects.sqlite.parser.InsertStatement;
 import personal.projects.sqlite.parser.SqlParser;
 import personal.projects.sqlite.parser.Statement;
 
-/**
- * Handles INSERT INTO statements.
- */
 public class InsertCommand implements Command {
 
     @Override
@@ -18,10 +15,6 @@ public class InsertCommand implements Command {
         return "INSERT";
     }
 
-    /**
-     * Legacy entry point: parses the raw command line with {@link SqlParser} and
-     * delegates to {@link #execute(CommandContext, Statement)}.
-     */
     @Override
     public CommandResult execute(CommandContext context) {
         List<Statement> statements = SqlParser.parse(getName() + " " + String.join(" ", context.parameters()));
@@ -51,7 +44,6 @@ public class InsertCommand implements Command {
 
         int inserted = 0;
         for (List<Object> values : insert.rows()) {
-            // Align values with the table's declared column order.
             List<Object> orderedValues;
             if (!insert.columns().isEmpty()) {
                 orderedValues = reorderByColumnList(insert.columns(), values, tableColumns);
@@ -66,7 +58,6 @@ public class InsertCommand implements Command {
                 orderedValues = values;
             }
 
-            // Assign the rowid up front so index entries can be written first.
             long rowId = writer.nextRowId(rootPage);
             for (TableSchema.Index index : indexes) {
                 List<Object> keyValues = new ArrayList<>();

@@ -10,9 +10,6 @@ import personal.projects.sqlite.entities.BTreeWriter;
 import personal.projects.sqlite.exceptions.TableNotFoundException;
 import personal.projects.sqlite.parser.CreateIndexStatement;
 
-/**
- * Handles CREATE INDEX statements.
- */
 public class CreateIndexHandler {
 
     private static final Pattern INDEX_PATTERN = Pattern.compile(
@@ -56,10 +53,6 @@ public class CreateIndexHandler {
         return CommandResult.SUCCESS.output((unique ? "UNIQUE index " : "Index ") + indexName + " created on " + tableName + ".");
     }
 
-    /**
-     * Executes a parsed {@link CreateIndexStatement} produced by
-     * {@link personal.projects.sqlite.parser.SqlParser}.
-     */
     public CommandResult execute(CommandContext context, CreateIndexStatement statement) {
         String tableName = statement.table();
         List<String> columns = statement.columns();
@@ -92,10 +85,6 @@ public class CreateIndexHandler {
                 + statement.name() + " created on " + tableName + ".");
     }
 
-    /**
-     * Populates the freshly created index with every existing row of the table,
-     * mirroring how SQLite builds an index over already-present data.
-     */
     private void backfillIndex(CommandContext context, BTreeWriter writer, int rootPage, String tableName, List<String> columns) {
         String tableSql = findTableSql(context.reader(), tableName);
         List<String> tableColumns = extractTableColumns(tableSql);

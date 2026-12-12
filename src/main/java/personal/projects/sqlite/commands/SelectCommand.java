@@ -16,10 +16,6 @@ import personal.projects.sqlite.parser.SqlParser;
 import personal.projects.sqlite.parser.Statement;
 import personal.projects.sqlite.utils.ConsoleTable;
 
-/**
- * A SELECT command: executes a {@link SelectStatement} parsed by
- * {@link SqlParser} and prints the matching rows as a table.
- */
 public class SelectCommand implements Command {
 
     @Override
@@ -27,10 +23,6 @@ public class SelectCommand implements Command {
         return "SELECT";
     }
 
-    /**
-     * Legacy entry point: parses the raw command line with {@link SqlParser} and
-     * delegates to {@link #execute(CommandContext, Statement)}.
-     */
     @Override
     public CommandResult execute(CommandContext context) {
         List<Statement> statements = SqlParser.parse(getName() + " " + String.join(" ", context.parameters()));
@@ -61,8 +53,6 @@ public class SelectCommand implements Command {
 
         List<BTreeReader.Row> dataRows;
         if (plan != null) {
-            // Index-driven read: resolve matching rowids via the index, then fetch
-            // only those rows from the table b-tree keyed by rowid.
             byte[] key = context.writer().encodeRecord(List.of(plan.value()));
             List<Long> rowIds = context.reader().searchIndex(plan.rootPage(), key, 1, plan.operator());
             List<BTreeReader.Row> matched = new ArrayList<>();
@@ -76,7 +66,6 @@ public class SelectCommand implements Command {
             dataRows = context.reader().readTable(rootPage);
         }
 
-        // Filter, deduplicate (DISTINCT), then ORDER BY and apply the OFFSET/LIMIT window.
         List<BTreeReader.Row> matched = new ArrayList<>();
         for (BTreeReader.Row row : dataRows) {
             if (ExprEvaluator.matches(where, row.rowId(), row.columns(), tableColumns)) {
@@ -111,7 +100,6 @@ public class SelectCommand implements Command {
         return CommandResult.SUCCESS.output(table.format());
     }
 
-    /** Keeps the first row of each group of rows that project to identical values (SELECT DISTINCT). */
     private static List<BTreeReader.Row> distinctRows(List<BTreeReader.Row> rows,
                                                       List<Integer> columnIndexes, boolean allColumns) {
         Set<List<Object>> seen = new HashSet<>();
@@ -124,10 +112,6 @@ public class SelectCommand implements Command {
         return unique;
     }
 
-    /**
-     * The displayed (and DISTINCT-compared) values of a row: rowid plus every column for
-     * {@code SELECT *}, otherwise the projected columns ({@code idx < 0} is the rowid sentinel).
-     */
     private static List<Object> projectKey(BTreeReader.Row row, List<Integer> columnIndexes, boolean allColumns) {
         List<Object> key = new ArrayList<>();
         if (allColumns) {
@@ -142,7 +126,6 @@ public class SelectCommand implements Command {
         return key;
     }
 
-    /** Sorts rows by the ORDER BY keys (stable, multi-key, NULLs first ascending, like SQLite). */
     private static void sortRows(List<BTreeReader.Row> rows, List<SelectStatement.OrderItem> orderBy,
                                  List<String> tableColumns) {
         if (orderBy == null || orderBy.isEmpty()) {
@@ -175,7 +158,6 @@ public class SelectCommand implements Command {
         return idx < row.columns().size() ? row.columns().get(idx) : null;
     }
 
-    /** SQLite-ish ordering: NULL &lt; numbers &lt; text; numbers compare numerically. */
     private static int compareOrderValues(Object a, Object b) {
         if (a == null || b == null) {
             return a == null ? (b == null ? 0 : -1) : 1;
@@ -188,7 +170,6 @@ public class SelectCommand implements Command {
         return a.toString().compareTo(b.toString());
     }
 
-    /** Applies OFFSET then LIMIT; a negative limit means "no limit", a negative offset means zero. */
     private static List<BTreeReader.Row> applyWindow(List<BTreeReader.Row> rows, Long offset, Long limit) {
         int from = offset == null ? 0 : (int) Math.max(0L, Math.min(offset, rows.size()));
         int to = rows.size();
@@ -198,17 +179,10 @@ public class SelectCommand implements Command {
         return from == 0 && to == rows.size() ? rows : rows.subList(from, to);
     }
 
-    /** A single-column point or range predicate derived from the parsed WHERE tree. */
     private record IndexCandidate(int columnIndex, String operator, Object value) {}
 
-    /** A resolved index access path: the index b-tree root plus the value/operator to probe it with. */
     private record IndexPlan(int rootPage, Object value, String operator) {}
 
-    /**
-     * Chooses an index to accelerate {@code candidate} on the table. A usable index is one
-     * whose FIRST indexed column matches the predicate's column, because the index b-tree orders
-     * records by that leading key (composite indexes may still serve a leading-column predicate).
-     */
     private IndexPlan planIndex(TableSchema schema, IndexCandidate candidate) {
         if (candidate == null || candidate.columnIndex() < 0 || candidate.columnIndex() >= schema.columns().size()) {
             return null;
@@ -227,7 +201,6 @@ public class SelectCommand implements Command {
             return forward;
         }
         if (cmp.left() instanceof LiteralExpr && cmp.right() instanceof ColumnExpr) {
-            // mirrored comparison: literal op column  ==  column mirrored-op literal
             return candidateFrom(cmp.right(), mirrorOperator(cmp.operator()), cmp.left(), tableColumns);
         }
         return null;
@@ -239,14 +212,14 @@ public class SelectCommand implements Command {
             return null;
         }
         if (isRowId(c.name())) {
-            return null;              // rowid has no physical index
+            return null;
         }
         int columnIndex = ExprEvaluator.indexOfColumn(tableColumns, c.name());
         if (columnIndex < 0) {
-            return null;              // no such column: nothing to probe
+            return null;
         }
         if (l.value() == null) {
-            return null;              // index entries never match NULL comparisons
+            return null;
         }
         if (!supportedIndexOp(op)) {
             return null;
@@ -279,7 +252,7 @@ public class SelectCommand implements Command {
         List<Integer> indexes = new ArrayList<>();
         for (String col : projection) {
             if ("rowid".equalsIgnoreCase(col)) {
-                indexes.add(-1);   // sentinel resolved to BTreeReader.Row::rowId when displaying
+                indexes.add(-1);
                 continue;
             }
             int idx = ExprEvaluator.indexOfColumn(tableColumns, col);

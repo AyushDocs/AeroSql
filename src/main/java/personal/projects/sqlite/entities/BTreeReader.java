@@ -8,17 +8,14 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 
+import lombok.RequiredArgsConstructor;
 import personal.projects.sqlite.utils.SegmentReader;
 
+@RequiredArgsConstructor
 public class BTreeReader {
 
     private final ByteBuffer dbFile;
     private final int pageSize;
-
-    public BTreeReader(ByteBuffer dbFile, int pageSize) {
-        this.dbFile = dbFile;
-        this.pageSize = pageSize;
-    }
 
     public List<Row> readTable(int rootPageNumber) {
         List<Row> rows = new ArrayList<>();
@@ -26,11 +23,6 @@ public class BTreeReader {
         return rows;
     }
 
-    /**
-     * Collects every page number in the tree rooted at {@code root}, including the
-     * root page and all leaf/interior pages. Used by {@code DROP TABLE/INDEX} to
-     * recycle the pages of a dropped tree.
-     */
     public Set<Integer> allPageNumbers(int root) {
         Set<Integer> pages = new HashSet<>();
         collectPages(root, pages);
@@ -39,35 +31,31 @@ public class BTreeReader {
 
     private void collectPages(int pageNo, Set<Integer> pages) {
         if (!pages.add(pageNo)) {
-            return;   // already seen (guards against a cyclic tree)
+            return;
         }
         PageType type = pageType(pageNo);
         if (type == PageType.INTERIOR_TABLE || type == PageType.INTERIOR_INDEX) {
             SegmentReader r = new SegmentReader(pageSlice(pageStart(pageNo)));
             for (int off : cellPointers(pageNo, headerLen(type))) {
                 r.goTo(off);
-                collectPages(r.readInt(), pages);   // first child pointer of the cell
+                collectPages(r.readInt(), pages);
             }
-            // The right-most child (header offset + 8) is not covered by the cell loop.
             collectPages(rightMostChild(pageNo), pages);
         }
     }
 
     private void parsePage(int pageNumber, List<Row> rows) {
-        // Page 1 is special: the B-Tree header starts at offset 100
         int btreeHeaderOffset = (pageNumber == 1) ? 100 : 0;
         long pageStart = (long) (pageNumber - 1) * pageSize;
 
-        // Wrap the page slice in our high-performance reader
         SegmentReader reader = new SegmentReader(pageSlice(pageStart));
         reader.goTo(btreeHeaderOffset);
 
         PageType pageType = PageType.fromByte((byte) reader.readByte());
-        reader.goTo(btreeHeaderOffset + 3); // Skip freeblock to reach numCells
+        reader.goTo(btreeHeaderOffset + 3);
         int numCells = reader.readShort();
 
         if (pageType == PageType.INTERIOR_TABLE || pageType == PageType.INTERIOR_INDEX) {
-            // Interior page
             for (int i = 0; i < numCells; i++) {
                 reader.goTo(btreeHeaderOffset + 12 + i * 2);
                 int cellOffset = reader.readShort();
@@ -75,11 +63,9 @@ public class BTreeReader {
                 int childPage = reader.readInt();
                 parsePage(childPage, rows);
             }
-            // The right-most child pointer (offset header + 8) is not covered by the cell loop.
             reader.goTo(btreeHeaderOffset + 8);
             parsePage(reader.readInt(), rows);
         } else if (pageType == PageType.LEAF_TABLE) {
-            // Table leaf page
             for (int i = 0; i < numCells; i++) {
                 reader.goTo(btreeHeaderOffset + 8 + i * 2);
                 int cellOffset = reader.readShort();
@@ -108,7 +94,6 @@ public class BTreeReader {
                 byte[] blobData = reader.readNBytes(size);
                 values.add(blobData);
                     } else {
-                        // Numeric types
                         values.add(readNumeric(reader, serialType));
                     }
                 }
@@ -117,13 +102,6 @@ public class BTreeReader {
         }
     }
 
-    /**
-     * Resolves the rowids of every index entry whose first {@code keyColumns} fields match
-     * {@code keyRecord} under the given comparison operator. For {@code =} the index tree is
-     * traversed with pruning (only subtrees that can contain the key are visited); for range
-     * operators every live index entry is collected and filtered, so in both cases only the
-     * compact index is scanned and never the whole table.
-     */
     public List<Long> searchIndex(int rootPage, byte[] keyRecord, int keyColumns, String operator) {
         List<Long> rowIds = new ArrayList<>();
         if ("=".equals(operator)) {
@@ -140,13 +118,6 @@ public class BTreeReader {
         return rowIds;
     }
 
-    /**
-     * Collects the rowids of every index entry equal to {@code key} on the first
-     * {@code keyColumns}, descending only into subtrees that can physically contain
-     * such an entry. Interior separators are real entries (stored once, promoted out of
-     * the right child's leaf), so a separator equal to the key is itself a match, and the
-     * child following it may hold further equal entries.
-     */
     private void prunedExact(int pageNo, byte[] key, int keyColumns, List<Long> out) {
         PageType type = pageType(pageNo);
         if (type == PageType.LEAF_INDEX) {
@@ -230,7 +201,6 @@ public class BTreeReader {
         return cells;
     }
 
-    /** Collects every live index entry reachable from {@code pageNo}: leaf records plus interior separators. */
     private void collectIndexRecords(int pageNo, List<byte[]> out) {
         PageType type = pageType(pageNo);
         if (type == PageType.LEAF_INDEX) {
@@ -248,7 +218,6 @@ public class BTreeReader {
         throw new IllegalStateException("Unexpected page type " + type + " on index page " + pageNo);
     }
 
-    /** The rowid is the trailing field of every index record. */
     private static long decodeRowId(byte[] payload) {
         SegmentReader r = new SegmentReader(payload);
         int headerSize = (int) r.readVarInt();
@@ -270,10 +239,6 @@ public class BTreeReader {
         return rowId.longValue();
     }
 
-    /**
-     * Fetches a single table row by rowid, descending the table b-tree the same way
-     * the writer does on insert (table cells are keyed by rowid), or null when absent.
-     */
     public Row readRowById(int rootPage, long rowId) {
         PageType type = pageType(rootPage);
         if (type == PageType.LEAF_TABLE) {
@@ -393,12 +358,12 @@ public class BTreeReader {
             case 7 -> Double.longBitsToDouble(reader.readLong());
             case 8 -> 0L;
             case 9 -> 1L;
-            default -> 0L; // Reserved or unexpected; treat as zero
+            default -> 0L;
         };
     }
 
     private final ByteOrder bigEndian = java.nio.ByteOrder.BIG_ENDIAN;
-    
+
     private ByteBuffer pageSlice(long start) {
         ByteBuffer view = dbFile.duplicate();
         view.order(bigEndian);

@@ -4,9 +4,9 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.stream.Collectors;
 
-/**
- * A sleek CLI table formatter with ANSI color support and Unicode borders.
- */
+import lombok.RequiredArgsConstructor;
+
+@RequiredArgsConstructor
 public class ConsoleTable {
 
     private static final String RESET = "\u001B[0m";
@@ -16,10 +16,6 @@ public class ConsoleTable {
 
     private final List<String> headers;
     private final List<List<String>> rows = new ArrayList<>();
-
-    public ConsoleTable(List<String> headers) {
-        this.headers = headers;
-    }
 
     public void addRow(List<Object> columns) {
         rows.add(columns.stream()
@@ -44,11 +40,9 @@ public class ConsoleTable {
         }
 
         StringBuilder sb = new StringBuilder();
-        
-        // 1. Top Border
+
         sb.append(GRAY).append(drawEdge(widths, "┌", "┬", "┐")).append(RESET).append("\n");
 
-        // 2. Headers
         sb.append(GRAY).append("│ ").append(RESET);
         for (int i = 0; i < headers.size(); i++) {
             sb.append(CYAN).append(pad(headers.get(i), widths[i])).append(RESET);
@@ -56,10 +50,8 @@ public class ConsoleTable {
         }
         sb.append("\n");
 
-        // 3. Header Separator
         sb.append(GRAY).append(drawEdge(widths, "├", "┼", "┤")).append(RESET).append("\n");
 
-        // 4. Data Rows
         for (List<String> row : rows) {
             sb.append(GRAY).append("│ ").append(RESET);
             for (int i = 0; i < row.size(); i++) {
@@ -71,7 +63,6 @@ public class ConsoleTable {
             sb.append("\n");
         }
 
-        // 5. Bottom Border
         sb.append(GRAY).append(drawEdge(widths, "└", "┴", "┘")).append(RESET).append("\n");
 
         return sb.toString();

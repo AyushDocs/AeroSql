@@ -11,25 +11,23 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 
+import lombok.Getter;
+import lombok.experimental.Accessors;
+
 public class AeroSQL implements AutoCloseable {
 
     private final CommandRegistry registry = CommandRegistry.getInstance();
+    @Getter
+    @Accessors(fluent = true)
     private final Database database;
+    @Getter
+    @Accessors(fluent = true)
     private final String dbPath;
     public AeroSQL(String dbPath) throws IOException {
         this.dbPath = dbPath;
         this.database = Database.open(dbPath);
     }
 
-    public Database database() {
-        return database;
-    }
-    public String dbPath() {
-        return this.dbPath;
-    }
-    /**
-     * Entry point for a single command line (used by REPL).
-     */
     public void runCommand(String inputLine) {
         if (inputLine == null || inputLine.trim().isEmpty()) return;
 
@@ -39,12 +37,10 @@ public class AeroSQL implements AutoCloseable {
             return;
         }
 
-        // Fallback for non-SQL input (e.g. dot commands such as ".tables").
         String[] tokens = inputLine.trim().split("\\s+");
         run(tokens[0], Arrays.asList(Arrays.copyOfRange(tokens, 1, tokens.length)));
     }
 
-    /** Parses the input line with the SQL parser; returns an empty list when it is not SQL. */
     private List<Statement> parseStatements(String inputLine) {
         try {
             return SqlParser.parse(inputLine);
@@ -62,8 +58,6 @@ public class AeroSQL implements AutoCloseable {
                 System.err.println("Error: " + result.output());
             }
         } catch (Exception e) {
-            // Mirror run(): report failures on stderr instead of letting a
-            // TableNotFoundException escape and crash non-REPL entry points.
             System.err.println("Error: " + e.getMessage());
         }
     }

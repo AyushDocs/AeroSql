@@ -11,15 +11,6 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 
-/**
- * Performance benchmark comparing classic SQLite (the {@code sqlite3} CLI) against AeroSQL.
- *
- * <p>Both engines run the same workload: {@code CREATE TABLE}, a bulk multi-row insert,
- * and a full {@code SELECT *}. SQLite runs with {@code journal_mode=MEMORY} and
- * {@code synchronous=OFF} to mirror AeroSQL's in-memory, no-fsync write path.
- *
- * <p>Run with: {@code java -cp target/classes personal.projects.sqlite.benchmark.BenchmarkRunner [dir]}
- */
 public class BenchmarkRunner {
 
     private static final int WARMUP = 1;
@@ -58,7 +49,6 @@ public class BenchmarkRunner {
         List<Long> aeroSelectMs = new ArrayList<>();
 
         for (int i = 0; i < WARMUP + RUNS; i++) {
-            // --- classic SQLite ---
             long t = System.nanoTime();
             Files.deleteIfExists(Path.of(sqliteDb));
             runSqlite(sqliteDb, sqliteInsertScript(rows));
@@ -68,7 +58,6 @@ public class BenchmarkRunner {
             runSqlite(sqliteDb, sqliteSelectScript());
             if (i >= WARMUP) sqliteSelectMs.add(System.nanoTime() - t);
 
-            // --- AeroSQL ---
             Files.deleteIfExists(Path.of(aeroDb));
             t = System.nanoTime();
             aeroInsert(aeroDb, rows);
@@ -88,7 +77,6 @@ public class BenchmarkRunner {
                 rows, si, ai, ai / si, ss, ase, ase / ss);
     }
 
-    // ===================== AeroSQL workload =====================
 
     private static void aeroInsert(String aeroDb, int rows) throws Exception {
         try (AeroSQL app = new AeroSQL(aeroDb)) {
@@ -116,7 +104,6 @@ public class BenchmarkRunner {
         }
     }
 
-    // ===================== classic SQLite workload =====================
 
     private static String sqliteInsertScript(int rows) {
         StringBuilder sb = new StringBuilder();
@@ -146,7 +133,6 @@ public class BenchmarkRunner {
         }
     }
 
-    // ===================== helpers =====================
 
     private static long median(List<Long> values) {
         List<Long> sorted = new ArrayList<>(values);

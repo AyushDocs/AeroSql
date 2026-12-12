@@ -3,25 +3,16 @@ package personal.projects.sqlite.parser;
 import java.util.ArrayList;
 import java.util.List;
 
-/**
- * Tokenizer for SQLite statements.
- *
- * <p>Splits a statement string into {@link Token}s: identifiers (keywords are
- * identifiers matched later by the parser), numbers, strings and the
- * punctuation/operators the grammar needs. Whitespace and {@code --} line
- * comments are skipped. Anything unrecognized raises {@link SqlParseException}.
- */
+import lombok.AccessLevel;
+import lombok.RequiredArgsConstructor;
+
+@RequiredArgsConstructor(access = AccessLevel.PRIVATE)
 public final class Lexer {
 
     private final String sql;
     private final List<Token> tokens = new ArrayList<>();
     private int pos;
 
-    private Lexer(String sql) {
-        this.sql = sql;
-    }
-
-    /** Tokenizes {@code sql}; returns the token list, terminated by an EOF token. */
     public static List<Token> tokenize(String sql) {
         Lexer lexer = new Lexer(sql == null ? "" : sql);
         while (true) {
@@ -90,8 +81,6 @@ public final class Lexer {
     }
 
     private Token numberToken(int start) {
-        // Grammar: digits, optional '.' digits*, optional exponent.
-        // Also allows a leading '.' when followed by digits (e.g. ".5").
         while (pos < sql.length() && isDigit(sql.charAt(pos))) pos++;
         if (pos < sql.length() && sql.charAt(pos) == '.') {
             pos++;
@@ -104,14 +93,14 @@ public final class Lexer {
             if (pos < sql.length() && isDigit(sql.charAt(pos))) {
                 while (pos < sql.length() && isDigit(sql.charAt(pos))) pos++;
             } else {
-                pos = save; // no exponent; the 'e' starts a new token (usually an identifier)
+                pos = save;
             }
         }
         return token(TokenKind.NUMBER, start);
     }
 
     private Token stringToken(int start) {
-        pos++; // opening quote
+        pos++;
         StringBuilder sb = new StringBuilder();
         while (pos < sql.length()) {
             char c = sql.charAt(pos);
@@ -121,7 +110,7 @@ public final class Lexer {
                     pos += 2;
                     continue;
                 }
-                pos++; // closing quote
+                pos++;
                 return token(TokenKind.STRING, start);
             }
             sb.append(c);

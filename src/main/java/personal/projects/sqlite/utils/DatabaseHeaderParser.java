@@ -1,28 +1,24 @@
 package personal.projects.sqlite.utils;
 
+import static java.nio.charset.StandardCharsets.*;
+
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.HashMap;
 import java.util.Map;
 
+import lombok.experimental.UtilityClass;
 import personal.projects.sqlite.entities.Database.HeaderValue;
 import personal.projects.sqlite.entities.Database.HeaderValue.NumericValue;
 import personal.projects.sqlite.entities.Database.HeaderValue.StringValue;
 
-/**
- * Parses the SQLite 100-byte file header into a name-to-value map.
- *
- * <p>Field offsets match the SQLite file-format spec (see sqlite_header.spec).
- * Multi-byte fields are big-endian. The version/validation fields beyond the
- * 100-byte header are skipped when the input is only the header.
- */
+@UtilityClass
 public class DatabaseHeaderParser {
 
     private enum Field { BYTE, SHORT, INT }
 
-    // name | offset | kind
     private static final Object[][] FIELDS = {
-        {"magic", 0, Field.BYTE}, // handled as string
+        {"magic", 0, Field.BYTE},
         {"pageSize", 16, Field.SHORT},
         {"writeVersion", 18, Field.BYTE},
         {"readVersion", 19, Field.BYTE},
@@ -52,14 +48,14 @@ public class DatabaseHeaderParser {
         Map<String, HeaderValue> headerMap = new HashMap<>();
 
         headerMap.put("magic", new StringValue(new String(headerBytes, 0,
-                Math.min(16, headerBytes.length), java.nio.charset.StandardCharsets.US_ASCII)));
+                Math.min(16, headerBytes.length), US_ASCII)));
 
-        for (Object[] field : FIELDS) {
+        for (var field : FIELDS) {
             String name = (String) field[0];
             if (name.equals("magic") || name.equals("reserved")) continue;
 
             int offset = (int) field[1];
-            if (offset >= headerBytes.length) continue; // beyond the header slice
+            if (offset >= headerBytes.length) continue;
 
             long value = switch ((Field) field[2]) {
                 case BYTE -> buf.get(offset) & 0xFF;
@@ -69,7 +65,6 @@ public class DatabaseHeaderParser {
             headerMap.put(name, new NumericValue(value));
         }
 
-        // Special handling for the 64k pageSize logic
         long pageSize = ((NumericValue) headerMap.getOrDefault("pageSize", new NumericValue(0))).value() & 0xFFFF;
         if (pageSize == 1) pageSize = 65536;
         headerMap.put("pageSize", new NumericValue(pageSize));
