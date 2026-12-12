@@ -1,6 +1,9 @@
 package personal.projects.sqlite;
 
+import java.nio.file.Path;
+
 import personal.projects.sqlite.execution.ExecutionModeFactory;
+import personal.projects.sqlite.recovery.DatabaseRecovery;
 
 public class Main {
 
@@ -8,12 +11,35 @@ public class Main {
         if (args.length < 1)
             System.exit(1);
 
+        if ("--recover".equals(args[0]) || "recover".equalsIgnoreCase(args[0])) {
+            recover(args);
+            return;
+        }
+
         String dbPath = args[0];
 
         try (AeroSQL app = new AeroSQL(dbPath)) {
             ExecutionModeFactory.create(args).run(app);
         } catch (Exception e) {
             System.err.println("Execution failed: " + e.getMessage());
+            System.exit(1);
+        }
+    }
+
+    private static void recover(String[] args) {
+        if (args.length < 2) {
+            System.err.println("Usage: aerosql --recover <database> [output]");
+            System.exit(1);
+        }
+        Path source = Path.of(args[1]);
+        Path target = args.length > 2 ? Path.of(args[2]) : Path.of(source.toString() + ".recovered");
+        try {
+            DatabaseRecovery.RecoveryReport report = DatabaseRecovery.recover(source, target);
+            System.out.println("Recovered " + source + " -> " + target);
+            System.out.println(report.summary());
+        } catch (Exception e) {
+            System.err.println("Recovery failed: " + e.getMessage());
+            System.exit(1);
         }
     }
 }

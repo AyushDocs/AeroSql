@@ -42,12 +42,16 @@ public class Database implements AutoCloseable {
     @Getter
     @Accessors(fluent = true)
     private final Set<Integer> freePages = ConcurrentHashMap.newKeySet();
+    @Getter
+    @Accessors(fluent = true)
+    private final String path;
 
-    private Database(MappedByteBuffer memoryMap, int pageSize, int pageCount, FileChannel channel) {
+    private Database(MappedByteBuffer memoryMap, int pageSize, int pageCount, FileChannel channel, String path) {
         this.memoryMap = memoryMap;
         this.pageSize = pageSize;
         this.pageCount = pageCount;
         this.channel = channel;
+        this.path = path;
     }
 
     public Map<String, HeaderValue> header() {
@@ -67,12 +71,22 @@ public class Database implements AutoCloseable {
 
         long size = channel.size();
         int pageSize = 4096;
-        if (size >= 100) {
+        if (size > 0) {
             byte[] head = new byte[100];
-            var headBuf = java.nio.ByteBuffer.wrap(head);
-            channel.read(headBuf, 0);
-            pageSize = ((head[16] & 0xFF) << 8 | (head[17] & 0xFF)) & 0xFFFF;
-            if (pageSize == 1) pageSize = 65536;
+            if (size < 100) {
+                channel.close();
+                throw malformed(path, "file is shorter than a SQLite header");
+            }
+            channel.read(java.nio.ByteBuffer.wrap(head), 0);
+            if (!DatabaseHeaderParser.hasMagic(head)) {
+                channel.close();
+                throw malformed(path, "missing SQLite header magic");
+            }
+            pageSize = DatabaseHeaderParser.readPageSize(head);
+            if (pageSize < 0) {
+                channel.close();
+                throw malformed(path, "invalid page size");
+            }
         }
         long mappedSize = size + HEADROOM_PAGES * pageSize;
         MappedByteBuffer memoryMap = channel.map(FileChannel.MapMode.READ_WRITE, 0, mappedSize);
@@ -82,7 +96,7 @@ public class Database implements AutoCloseable {
             initFreshHeader(memoryMap, pageSize);
         }
 
-        Database db = new Database(memoryMap, pageSize, 0, channel);
+        Database db = new Database(memoryMap, pageSize, 0, channel, path);
 
         byte[] headerBytes = new byte[100];
         memoryMap.get(0, headerBytes);
@@ -91,6 +105,11 @@ public class Database implements AutoCloseable {
         db.header = tempHeader;
 
         return db;
+    }
+
+    private static IOException malformed(String path, String detail) {
+        return new IOException("Malformed database " + path + ": " + detail
+                + ". Recover with: aerosql --recover " + path + " <output>");
     }
 
     private static void initFreshHeader(MappedByteBuffer memoryMap, int pageSize) {

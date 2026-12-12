@@ -7,3 +7,4 @@ personal.projects.sqlite.commands.CreateCommand
 personal.projects.sqlite.commands.UpdateCommand
 personal.projects.sqlite.commands.DeleteCommand
 personal.projects.sqlite.commands.DropCommand
+personal.projects.sqlite.commands.RecoverCommand

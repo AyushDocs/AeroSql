@@ -15,7 +15,8 @@ A lightweight Java implementation of a SQLite-compatible database engine, built 
 - **Virtual Threads**: Concurrent query execution and page fetching via `Executors.newVirtualThreadPerTaskExecutor()`.
 - **Parallel Sub-Queries**: Batch/parallel execution with cancellation-on-failure semantics.
 - **Performance Benchmarking**: `BenchmarkRunner` compares classic `sqlite3` CLI against AeroSQL on identical CREATE/INSERT/SELECT workloads.
-- **SQL Parser**: Hand-written recursive-descent parser for CREATE/SELECT/INSERT/UPDATE/DELETE/DROP, documented in [`SQL_GRAMMAR.md`](SQL_GRAMMAR.md) and the `SqlParser` javadoc (WHERE, ORDER BY, LIMIT/OFFSET, DISTINCT, IN/BETWEEN, multi-row VALUES).
+- **SQL Parser**: Hand-written recursive-descent parser for CREATE/SELECT/INSERT/UPDATE/DELETE/DROP, documented in [`SQL_GRAMMAR.md`](SQL_GRAMMAR.md) (WHERE, ORDER BY, LIMIT/OFFSET, DISTINCT, IN/BETWEEN, multi-row VALUES).
+- **Malformed-Database Recovery**: Repairs damaged headers, infers page size, and rebuilds a salvageable `sqlite_master` page into a clean copy.
 
 ## 🛠️ Prerequisites
 
@@ -62,7 +63,7 @@ mvn exec:java -Dexec.args="sample.db .dbinfo"
 ## 🧪 Testing
 
 ```bash
-make test          # = mvn test (88 tests, offline-friendly)
+make test          # = mvn test (96 tests, offline-friendly)
 ```
 
 Coverage (opt-in, used by CI):
@@ -121,6 +122,36 @@ sqlite3 sample.db "PRAGMA integrity_check;"
 For standard-format interoperability, AeroSQL emits a fully spec-compliant 100-byte
 header (page size, change counter, schema format 4, UTF-8 text encoding) and stores
 schema in the `sqlite_master` b-tree on page 1, exactly like SQLite does.
+
+## 🩹 Recovering Malformed Databases
+
+AeroSQL can often salvage a database with a damaged header or schema page. Recovery
+always writes a **new** file and never touches the original:
+
+```bash
+# Write the repaired copy next to the original (default: <database>.recovered)
+java -jar target/aerosql.jar --recover broken.db
+
+# Or choose an explicit output path
+java -jar target/aerosql.jar --recover broken.db repaired.db
+```
+
+The same operation is available as an interactive command:
+
+```bash
+java -jar target/aerosql.jar some.db ".recover repaired.db"
+```
+
+Recovery will:
+
+- restore the SQLite magic string, page size, and header counters;
+- infer the real page size when the header is unreadable;
+- rebuild the `sqlite_master` page from intact schema records when the b-tree
+  header is damaged, or initialize an empty schema when nothing is salvageable;
+- report the recovered page/table/index/row counts and any warnings.
+
+If the database cannot even be opened normally, AeroSQL prints the exact
+`--recover` command to run.
 
 ## 🤝 Contributing
 

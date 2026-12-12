@@ -43,6 +43,27 @@ public class DatabaseHeaderParser {
         {"sqliteVersion", 96, Field.INT},
     };
 
+    public static final byte[] MAGIC = "SQLite format 3\0".getBytes(US_ASCII);
+
+    public static boolean hasMagic(byte[] headerBytes) {
+        if (headerBytes.length < MAGIC.length) return false;
+        for (int i = 0; i < MAGIC.length; i++) {
+            if (headerBytes[i] != MAGIC[i]) return false;
+        }
+        return true;
+    }
+
+    public static int readPageSize(byte[] headerBytes) {
+        if (headerBytes.length < 18) return -1;
+        int raw = ((headerBytes[16] & 0xFF) << 8) | (headerBytes[17] & 0xFF);
+        if (raw == 1) return 65536;
+        return isValidPageSize(raw) ? raw : -1;
+    }
+
+    public static boolean isValidPageSize(int pageSize) {
+        return pageSize >= 512 && pageSize <= 65536 && (pageSize & (pageSize - 1)) == 0;
+    }
+
     public static Map<String, HeaderValue> parse(byte[] headerBytes) {
         ByteBuffer buf = ByteBuffer.wrap(headerBytes).order(ByteOrder.BIG_ENDIAN);
         Map<String, HeaderValue> headerMap = new HashMap<>();
