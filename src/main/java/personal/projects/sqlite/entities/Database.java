@@ -32,9 +32,15 @@ public class Database implements AutoCloseable {
     private static final int VERSION_VALID_FOR_OFFSET = 92;
     private static final int HEADROOM_PAGES = 256;
 
-    public MappedByteBuffer memoryMap;
-    public final int pageSize;
-    public int pageCount;
+    @Getter
+    @Accessors(fluent = true)
+    private MappedByteBuffer memoryMap;
+    @Getter
+    @Accessors(fluent = true)
+    private final int pageSize;
+    @Getter
+    @Accessors(fluent = true)
+    private int pageCount;
     private Map<String, HeaderValue> header;
     @Getter
     @Accessors(fluent = true)

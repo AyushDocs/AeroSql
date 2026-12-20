@@ -38,7 +38,7 @@ class DatabaseRecoveryTest {
     private static void exec(Database database, String sql) {
         List<Statement> statements = SqlParser.parse(sql);
         CommandResult result = database.execute(statements.get(0));
-        assertTrue(result.isSuccess(), result.output());
+        assertTrue(result.success(), result.output());
     }
 
     private static String selectAll(Database database) {
@@ -82,7 +82,7 @@ class DatabaseRecoveryTest {
 
         assertEquals(4096, report.pageSize());
         try (Database database = Database.open(target.toString())) {
-            assertEquals(4096, database.pageSize);
+            assertEquals(4096, database.pageSize());
             assertTrue(selectAll(database).contains("one"));
         }
     }
@@ -139,7 +139,7 @@ class DatabaseRecoveryTest {
         assertTrue(report.schemaInitialized(), report.summary());
         assertEquals(0, report.tables());
         try (Database database = Database.open(target.toString())) {
-            assertEquals(1, database.pageCount);
+            assertEquals(1, database.pageCount());
         }
     }
 }

@@ -13,6 +13,6 @@ public class DbInfoCommand implements Command {
                 .stream()
                 .map(entry -> entry.getKey() + ": " + entry.getValue() + "\n")
                 .forEach(response::append);
-        return CommandResult.SUCCESS.output(response.toString().trim());
+        return CommandResult.success(response.toString().trim());
     }
 }

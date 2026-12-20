@@ -19,20 +19,20 @@ public class CreateTableHandler {
     public CommandResult execute(CommandContext context, String fullCommand) {
         Matcher m = TABLE_PATTERN.matcher(fullCommand);
         if (!m.find()) {
-            return CommandResult.FAILURE.output("Invalid CREATE TABLE syntax. Use: CREATE TABLE <name> (col type, ...)");
+            return CommandResult.failure("Invalid CREATE TABLE syntax. Use: CREATE TABLE <name> (col type, ...)");
         }
 
         boolean ifNotExists = m.group(1) != null;
         String tableName = m.group(2);
         List<String> columnNames = parseColumnNames(m.group(3));
         if (columnNames.isEmpty()) {
-            return CommandResult.FAILURE.output("CREATE TABLE requires at least one column.");
+            return CommandResult.failure("CREATE TABLE requires at least one column.");
         }
 
         String existingSql = findTableSql(context.reader(), tableName);
         if (existingSql != null) {
-            if (ifNotExists) return CommandResult.SUCCESS.output("Table " + tableName + " already exists (no-op).");
-            return CommandResult.FAILURE.output("Table already exists: " + tableName);
+            if (ifNotExists) return CommandResult.success("Table " + tableName + " already exists (no-op).");
+            return CommandResult.failure("Table already exists: " + tableName);
         }
 
         BTreeWriter writer = context.writer();
@@ -40,7 +40,7 @@ public class CreateTableHandler {
         long rowId = writer.nextRowId(1);
         List<Object> schemaRecord = List.of("table", tableName, tableName, (long) rootPage, fullCommand);
         writer.insertRowWithId(1, rowId, schemaRecord);
-        return CommandResult.SUCCESS.output("Table " + tableName + " created.");
+        return CommandResult.success("Table " + tableName + " created.");
     }
 
     public CommandResult execute(CommandContext context, CreateTableStatement statement) {
@@ -50,15 +50,15 @@ public class CreateTableHandler {
             columnNames.add(column.name());
         }
         if (columnNames.isEmpty()) {
-            return CommandResult.FAILURE.output("CREATE TABLE requires at least one column.");
+            return CommandResult.failure("CREATE TABLE requires at least one column.");
         }
 
         String existingSql = findTableSql(context.reader(), tableName);
         if (existingSql != null) {
             if (statement.ifNotExists()) {
-                return CommandResult.SUCCESS.output("Table " + tableName + " already exists (no-op).");
+                return CommandResult.success("Table " + tableName + " already exists (no-op).");
             }
-            return CommandResult.FAILURE.output("Table already exists: " + tableName);
+            return CommandResult.failure("Table already exists: " + tableName);
         }
 
         BTreeWriter writer = context.writer();
@@ -66,7 +66,7 @@ public class CreateTableHandler {
         long rowId = writer.nextRowId(1);
         List<Object> schemaRecord = List.of("table", tableName, tableName, (long) rootPage, statement.toSql());
         writer.insertRowWithId(1, rowId, schemaRecord);
-        return CommandResult.SUCCESS.output("Table " + tableName + " created.");
+        return CommandResult.success("Table " + tableName + " created.");
     }
 
     private static String findTableSql(BTreeReader reader, String tableName) {

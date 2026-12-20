@@ -9,10 +9,13 @@ import lombok.RequiredArgsConstructor;
 @RequiredArgsConstructor
 public class ConsoleTable {
 
-    private static final String RESET = "\u001B[0m";
-    private static final String CYAN = "\u001B[36m";
-    private static final String YELLOW = "\u001B[33m";
-    private static final String GRAY = "\u001B[90m";
+    private static final boolean USE_COLOR = System.getenv("NO_COLOR") == null
+            && !"dumb".equals(System.getenv("TERM"))
+            && System.console() != null;
+    private static final String RESET = USE_COLOR ? "\u001B[0m" : "";
+    private static final String CYAN = USE_COLOR ? "\u001B[36m" : "";
+    private static final String YELLOW = USE_COLOR ? "\u001B[33m" : "";
+    private static final String GRAY = USE_COLOR ? "\u001B[90m" : "";
 
     private final List<String> headers;
     private final List<List<String>> rows = new ArrayList<>();

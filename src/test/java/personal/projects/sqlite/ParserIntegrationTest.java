@@ -33,7 +33,7 @@ class ParserIntegrationTest {
         List<Statement> statements = SqlParser.parse(sql);
         assertEquals(1, statements.size(), "expected one statement in: " + sql);
         CommandResult result = db.execute(statements.get(0));
-        assertTrue(result.isSuccess(), () -> sql + " -> " + result.output());
+        assertTrue(result.success(), () -> sql + " -> " + result.output());
         return result;
     }
 
@@ -44,7 +44,7 @@ class ParserIntegrationTest {
     @Test
     void createInsertAndSelectAll() throws IOException {
         try (Database db = openDb()) {
-            assertTrue(exec(db, "CREATE TABLE t (a INTEGER, b TEXT)").isSuccess());
+            assertTrue(exec(db, "CREATE TABLE t (a INTEGER, b TEXT)").success());
             exec(db, "INSERT INTO t VALUES (1, 'hello')");
             exec(db, "INSERT INTO t VALUES (2, 'world')");
 
@@ -76,7 +76,7 @@ class ParserIntegrationTest {
             CommandResult indexResult = exec(db, "CREATE INDEX idx_a ON t (a)");
             assertTrue(indexResult.output().contains("idx_a"), indexResult.output());
 
-            BTreeReader reader = new BTreeReader(db.memoryMap, db.pageSize);
+            BTreeReader reader = new BTreeReader(db.memoryMap(), db.pageSize());
             var indexEntry = reader.readTable(1).stream()
                     .filter(row -> "index".equals(row.columns().get(0)))
                     .findFirst().orElseThrow();
@@ -104,7 +104,7 @@ class ParserIntegrationTest {
             List<Statement> statements = SqlParser.parse("CREATE TABLE t (a); INSERT INTO t VALUES (1)");
             assertEquals(2, statements.size());
             for (Statement statement : statements) {
-                assertTrue(db.execute(statement).isSuccess());
+                assertTrue(db.execute(statement).success());
             }
             CommandResult result = exec(db, "SELECT * FROM t");
             assertTrue(result.output().contains("1"), result.output());
@@ -312,7 +312,7 @@ class ParserIntegrationTest {
 
             exec(db, "DROP INDEX idx_a");
 
-            BTreeReader reader = new BTreeReader(db.memoryMap, db.pageSize);
+            BTreeReader reader = new BTreeReader(db.memoryMap(), db.pageSize());
             boolean indexGone = reader.readTable(1).stream()
                     .noneMatch(row -> "index".equals(row.columns().get(0)));
             assertTrue(indexGone, "expected no index entries left in sqlite_master");
@@ -329,17 +329,17 @@ class ParserIntegrationTest {
             exec(db, "CREATE TABLE t (a INTEGER, b TEXT)");
             exec(db, "INSERT INTO t VALUES (1, 'before')");
 
-            while ((long) (db.pageCount + 1) * db.pageSize <= db.memoryMap.capacity()) {
+            while ((long) (db.pageCount() + 1) * db.pageSize() <= db.memoryMap().capacity()) {
                 db.allocatePage();
             }
-            long capacityBefore = db.memoryMap.capacity();
-            MappedByteBuffer mapBefore = db.memoryMap;
+            long capacityBefore = db.memoryMap().capacity();
+            MappedByteBuffer mapBefore = db.memoryMap();
 
             exec(db, "CREATE TABLE t2 (x INTEGER)");
             exec(db, "INSERT INTO t2 VALUES (9)");
 
-            assertNotSame(mapBefore, db.memoryMap, "expected the database to be re-mapped");
-            assertTrue(db.memoryMap.capacity() > capacityBefore, "mapping should have grown");
+            assertNotSame(mapBefore, db.memoryMap(), "expected the database to be re-mapped");
+            assertTrue(db.memoryMap().capacity() > capacityBefore, "mapping should have grown");
 
             CommandResult before = exec(db, "SELECT b FROM t WHERE a = 1");
             assertTrue(before.output().contains("before"), before.output());
@@ -364,7 +364,7 @@ class ParserIntegrationTest {
                 exec(db, "INSERT INTO t VALUES (" + i + ")");
             }
             assertTrue(db.freePages().isEmpty());
-            int pagesBefore = db.pageCount;
+            int pagesBefore = db.pageCount();
 
             exec(db, "DROP TABLE t");
             assertFalse(db.freePages().isEmpty(), "DROP must put the dropped tree on the free set");
@@ -373,8 +373,8 @@ class ParserIntegrationTest {
             for (long i = 1; i <= 200; i++) {
                 exec(db, "INSERT INTO t2 VALUES (" + i + ")");
             }
-            assertTrue(db.pageCount <= pagesBefore + 1,
-                    "expected pages to be reused after DROP, pageCount=" + db.pageCount);
+            assertTrue(db.pageCount() <= pagesBefore + 1,
+                    "expected pages to be reused after DROP, pageCount=" + db.pageCount());
             CommandResult check = exec(db, "SELECT a FROM t2 WHERE a = 200");
             assertTrue(check.output().contains("200"), check.output());
         }
@@ -389,15 +389,15 @@ class ParserIntegrationTest {
 
             exec(db, "DROP TABLE t");
 
-            BTreeReader reader = new BTreeReader(db.memoryMap, db.pageSize);
+            BTreeReader reader = new BTreeReader(db.memoryMap(), db.pageSize());
             assertTrue(reader.readTable(1).isEmpty(), "expected sqlite_master to be empty");
 
             List<Statement> statements = SqlParser.parse("SELECT * FROM t");
             assertThrows(Exception.class, () -> db.execute(statements.get(0)));
 
-            assertTrue(exec(db, "DROP TABLE IF EXISTS t").isSuccess());
+            assertTrue(exec(db, "DROP TABLE IF EXISTS t").success());
             List<Statement> again = SqlParser.parse("DROP TABLE t");
-            assertFalse(db.execute(again.get(0)).isSuccess(), "expected failure for missing table");
+            assertFalse(db.execute(again.get(0)).success(), "expected failure for missing table");
         }
     }
 }

@@ -20,7 +20,7 @@ public class DeleteCommand implements Command {
     public CommandResult execute(CommandContext context) {
         List<Statement> statements = SqlParser.parse(getName() + " " + String.join(" ", context.parameters()));
         if (statements.size() != 1 || !(statements.get(0) instanceof DeleteStatement delete)) {
-            return CommandResult.FAILURE.output("Invalid DELETE syntax. Use: DELETE FROM <table> [WHERE ...]");
+            return CommandResult.failure("Invalid DELETE syntax. Use: DELETE FROM <table> [WHERE ...]");
         }
         return execute(context, delete);
     }
@@ -57,6 +57,6 @@ public class DeleteCommand implements Command {
             }
         }
 
-        return CommandResult.SUCCESS.output(removed + (removed == 1 ? " row deleted" : " rows deleted"));
+        return CommandResult.success(removed + (removed == 1 ? " row deleted" : " rows deleted"));
     }
 }

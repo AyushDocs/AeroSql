@@ -52,7 +52,7 @@ public class AeroSQL implements AutoCloseable {
     private void runStatement(Statement statement) {
         try {
             CommandResult result = database.execute(statement);
-            if (result.isSuccess()) {
+            if (result.success()) {
                 System.out.println(result.output());
             } else {
                 System.err.println("Error: " + result.output());
@@ -79,7 +79,7 @@ public class AeroSQL implements AutoCloseable {
         try {
             CommandResult result = database.execute(command, actualParameters);
 
-            if (result.isSuccess()) {
+            if (result.success()) {
                 System.out.println(result.output());
             } else {
                 System.err.println("Error: " + result.output());

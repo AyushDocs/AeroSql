@@ -6,6 +6,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 
+import personal.projects.sqlite.domain.UserRow;
 import personal.projects.sqlite.entities.BTreeReader;
 import personal.projects.sqlite.parser.Expr;
 import personal.projects.sqlite.parser.Expr.ColumnExpr;
@@ -25,9 +26,12 @@ public class SelectCommand implements Command {
 
     @Override
     public CommandResult execute(CommandContext context) {
+        if (context.parameters().isEmpty()) {
+            return executeShorthand(context);
+        }
         List<Statement> statements = SqlParser.parse(getName() + " " + String.join(" ", context.parameters()));
         if (statements.size() != 1 || !(statements.get(0) instanceof SelectStatement select)) {
-            return CommandResult.FAILURE.output("Invalid SELECT syntax. Use: SELECT [columns] FROM <tableName> [WHERE ...]");
+            return CommandResult.failure("Invalid SELECT syntax. Use: SELECT [columns] FROM <tableName> [WHERE ...]");
         }
         return execute(context, select);
     }
@@ -38,6 +42,18 @@ public class SelectCommand implements Command {
             return executeSelect(context, select);
         }
         return execute(context);
+    }
+
+    private CommandResult executeShorthand(CommandContext context) {
+        List<UserRow> users = new UserRepository(context.database()).findAll();
+        if (users.isEmpty()) {
+            return CommandResult.success("Empty set.");
+        }
+        ConsoleTable table = new ConsoleTable(List.of("id", "username", "email"));
+        for (UserRow user : users) {
+            table.addRow(List.<Object>of(user.id(), user.username(), user.email()));
+        }
+        return CommandResult.success(table.format());
     }
 
     private CommandResult executeSelect(CommandContext context, SelectStatement select) {
@@ -95,9 +111,9 @@ public class SelectCommand implements Command {
         }
 
         if (window.isEmpty()) {
-            return CommandResult.SUCCESS.output("Empty set.");
+            return CommandResult.success("Empty set.");
         }
-        return CommandResult.SUCCESS.output(table.format());
+        return CommandResult.success(table.format());
     }
 
     private static List<BTreeReader.Row> distinctRows(List<BTreeReader.Row> rows,

@@ -1,13 +1,10 @@
 # SqliteClone Makefile
 
-# Variables
-JAVA_HOME := /usr/lib/jvm/java-21-openjdk-amd64
-export JAVA_HOME
-
+# Variables (expects Java 21+ on PATH or JAVA_HOME already set)
 MVN = mvn
 JAR = target/aerosql.jar
 
-.PHONY: all build run test clean help
+.PHONY: all build run test bench clean help
 
 all: build
 
@@ -27,6 +24,11 @@ dev:
 ## test: Run unit tests
 test:
 	$(MVN) test
+
+## bench: Benchmark against sqlite3 CLI (Usage: make bench ARGS="bench --runs=5 --csv=bench/results.csv")
+bench:
+	@if [ ! -f $(JAR) ]; then $(MAKE) build; fi
+	java -cp $(JAR) personal.projects.sqlite.benchmark.BenchmarkRunner $(ARGS)
 
 ## clean: Remove build artifacts
 clean:

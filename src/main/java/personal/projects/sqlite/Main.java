@@ -8,8 +8,11 @@ import personal.projects.sqlite.recovery.DatabaseRecovery;
 public class Main {
 
     public static void main(String[] args) {
-        if (args.length < 1)
+        if (args.length < 1) {
+            System.err.println("Usage: aerosql <database> [command...]");
+            System.err.println("       aerosql --recover <database> [output]");
             System.exit(1);
+        }
 
         if ("--recover".equals(args[0]) || "recover".equalsIgnoreCase(args[0])) {
             recover(args);

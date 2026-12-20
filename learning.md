@@ -64,7 +64,7 @@ Instead of forcing the application to manage command contexts, we moved executio
     *   **Constraint:** Limits which classes can implement an interface, creating a closed domain model.
     *   **Exhaustiveness:** Enables the compiler to verify that all possible types are handled in `switch` expressions, eliminating the need for brittle `default` cases.
 *   **Pattern Matching for Switch:** Used in the `DatabaseHeaderParser` to handle heterogeneous layouts cleanly and without casting.
-*   **Virtual Threads (`Executors.newVirtualThreadPerTaskExecutor`):** Used for concurrent query execution, batch queries, and parallel page fetching. The earlier `StructuredTaskScope` design was dropped because it remains a **preview API on JDK 26** (JEP 525, sixth preview) and lost its constructor-based API in JDK 25.
+*   **Virtual Threads:** Explored for concurrent query execution, but the engine core is deliberately single-threaded (one writer, one memory-mapped file), so virtual threads were dropped from the execution path. They remain only in the (currently unused) `CLIDashboard` display loop. Lesson: don't claim concurrency your invariants don't allow — the earlier mutable-enum `CommandResult` would have corrupted output under parallel execution, and is now an immutable record.
 
 ## 5. Lessons from the "Endianness Trap"
 During the implementation of `DatabaseHeaderParser`, we encountered a critical bug where `pageSize` was read as **16** instead of **4096**.

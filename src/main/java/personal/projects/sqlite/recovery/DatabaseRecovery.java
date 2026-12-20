@@ -431,7 +431,7 @@ public class DatabaseRecovery {
         List<String> warnings = new ArrayList<>(baseWarnings);
 
         try (Database db = Database.open(target.toString())) {
-            BTreeReader reader = new BTreeReader(db.memoryMap, db.pageSize);
+            BTreeReader reader = new BTreeReader(db.memoryMap(), db.pageSize());
             List<BTreeReader.Row> schema = reader.readTable(1);
             schemaEntries = schema.size();
 

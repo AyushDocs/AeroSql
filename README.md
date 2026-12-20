@@ -12,8 +12,8 @@ A lightweight Java implementation of a SQLite-compatible database engine, built 
 - **Variable Length Integers**: Robust handling of SQLite's `varint` encoding.
 - **Metadata Management**: Reads table schemas and system information from SQLite's internal master table.
 - **Memory-Mapped I/O**: Zero-copy reads via `java.nio` `MappedByteBuffer` (a deviation from the Panama `MemorySegment` API, which the engine previously used).
-- **Virtual Threads**: Concurrent query execution and page fetching via `Executors.newVirtualThreadPerTaskExecutor()`.
-- **Parallel Sub-Queries**: Batch/parallel execution with cancellation-on-failure semantics.
+- **Minimal Tutorial Mode**: `insert <id> <username> <email>` / bare `select` / `.btree` / `.exit` with frozen validation rules (see [`REQUIREMENTS.md`](REQUIREMENTS.md)).
+- **B-Tree Inspector**: `.btree [table]` prints the page structure (page types, keys, rowids) of any table.
 - **Performance Benchmarking**: `BenchmarkRunner` compares classic `sqlite3` CLI against AeroSQL on identical CREATE/INSERT/SELECT workloads.
 - **SQL Parser**: Hand-written recursive-descent parser for CREATE/SELECT/INSERT/UPDATE/DELETE/DROP, documented in [`SQL_GRAMMAR.md`](SQL_GRAMMAR.md) (WHERE, ORDER BY, LIMIT/OFFSET, DISTINCT, IN/BETWEEN, multi-row VALUES).
 - **Malformed-Database Recovery**: Repairs damaged headers, infers page size, and rebuilds a salvageable `sqlite_master` page into a clean copy.
@@ -60,10 +60,31 @@ mvn exec:java -Dexec.args="sample.db .dbinfo"
 
 `mvn exec:java -Dexec.mainClass=personal.projects.sqlite.Main -Dexec.args="sample.db CREATE TABLE t (id INTEGER, name TEXT); INSERT INTO t VALUES (1, 'hello');"` runs multiple statements in one invocation.
 
+## 🎓 Minimal Mode (frozen spec)
+
+The guaranteed minimal contract from [`REQUIREMENTS.md`](REQUIREMENTS.md) — no schema setup needed:
+
+```console
+$ java -jar target/aerosql.jar demo.db
+aerosql> insert 1 alice alice@example.com
+1 row inserted into users
+aerosql> insert 1 alice alice@example.com
+Error: Duplicate ID: 1
+aerosql> select
+... table with id / username / email ...
+aerosql> .btree users
+users (root page 2):
+Page 2 [LEAF_TABLE] cells=1
+  rowid=1 columns=[1, alice, alice@example.com]
+aerosql> .exit
+```
+
+Validation: positive integer ID, username ≤ 32 chars, email ≤ 255 chars, duplicate IDs rejected. Rows persist across restarts and are readable by the standard `sqlite3` CLI.
+
 ## 🧪 Testing
 
 ```bash
-make test          # = mvn test (96 tests, offline-friendly)
+make test          # = mvn test (107 tests, offline-friendly)
 ```
 
 Coverage (opt-in, used by CI):
@@ -83,6 +104,7 @@ The codebase deliberately uses textbook patterns so it is easy to learn from:
 | **Builder** | `SelectStatement.builder()` | The statement with many optional clauses |
 | **Factory** | `Database.open(path)`, AST node constructors | Controlled construction, one validation point |
 | **Facade** | `Database` | One entry point hides registry + reader + writer + file-growth internals |
+| **Facade (internal)** | `BTreeWriter` (81 lines) → `TableBTree` / `IndexBTree` / `RecordCodec` sharing `PageAccess` | Table splits, index rebuilds, and record encoding are separate classes behind one synchronized write API |
 | **Template Method** | `Command.execute(context, statement)` | Parsed statements override the hook; legacy text path is the default |
 | **Adapter** | `SegmentReader` | Adapts `ByteBuffer` reads to a byte-stream interface for the b-tree layer |
 | **Singleton** | `CommandRegistry` (`ServiceLoader` + memoized instance) | Discovered once, shared by all entry points |
@@ -97,14 +119,24 @@ See `learning.md` for the long-form versions of each.
 
 ## 📊 Benchmarking
 
-Compare classic SQLite against AeroSQL on the same workload (CREATE TABLE + bulk INSERT + SELECT *):
+Compare classic SQLite against AeroSQL on the same workloads (CREATE TABLE + bulk INSERT + SELECT *, plus indexed point lookups):
 
 ```bash
-mvn package -DskipTests
-java -cp target/classes personal.projects.sqlite.benchmark.BenchmarkRunner [dir]
+make bench ARGS="bench --runs=5 --rows=500,1000,5000,10000 --lookups=1000 --csv=bench/results.csv"
+# or directly:
+java -cp target/aerosql.jar personal.projects.sqlite.benchmark.BenchmarkRunner [dir] [--runs=N] [--rows=a,b,c] [--lookups=N] [--csv=path]
 ```
 
-The runner drives the `sqlite3` CLI (executable must be on `$PATH`) and AeroSQL through the public `AeroSQL` API, reporting median timings over multiple runs.
+The runner drives the `sqlite3` CLI (executable must be on `$PATH`) and AeroSQL through the public `AeroSQL` API, reporting median timings over a warmup + N runs, optionally writing CSV for spreadsheets/charts. The indexed-lookup workload times 1,000 equality lookups (`WHERE name = 'row-<key>'`, keys spread across the table) per batch on a table with `CREATE INDEX` on `name`, one session per batch on both sides (the SQLite side therefore includes CLI process startup per batch).
+
+Local run (Dec 2026, `--runs=3 --lookups=1000`, medians):
+
+| rows | bulk insert ratio | SELECT * ratio | indexed lookup ratio |
+|---|---|---|---|
+| 500 | 9.6× slower | 11.7× slower | 5.7× slower |
+| 5,000 | 14.9× slower | 37.3× slower | 5.1× slower |
+
+**Reading these numbers honestly:** AeroSQL is consistently slower than SQLite — expected, and not hidden. SQLite is a 20+ year-old, heavily optimized C engine with a prepared-statement cache and page cache; AeroSQL re-lexes/re-parses every statement, re-resolves the table schema (a `sqlite_master` scan) on every query, allocates fresh reader/writer objects per statement, and formats results through the console table, all from the JVM. Bulk insert additionally pays an O(n) `nextRowId` scan per row (O(n²) overall; tracked in `REQUIREMENTS.md` §5). The gap is constant-factor overhead, not algorithmic: on indexed equality lookups AeroSQL does a genuine pruned B-tree descent (binary-searching separator keys, then descending by rowid), so its per-lookup cost stays flat (~0.2–0.8 ms/lookup incl. noise) as the table grows 10×, where a full scan would scale linearly. No performance figure from this table belongs on a resume; the honest claim is "correct indexed B-tree execution, ~5× off a mature C engine, gap understood and itemized".
 
 ## 🔄 SQLite File Compatibility
 

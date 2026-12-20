@@ -8,3 +8,6 @@ personal.projects.sqlite.commands.UpdateCommand
 personal.projects.sqlite.commands.DeleteCommand
 personal.projects.sqlite.commands.DropCommand
 personal.projects.sqlite.commands.RecoverCommand
+personal.projects.sqlite.commands.BTreeCommand
+personal.projects.sqlite.commands.ExitCommand
+personal.projects.sqlite.commands.QuitCommand

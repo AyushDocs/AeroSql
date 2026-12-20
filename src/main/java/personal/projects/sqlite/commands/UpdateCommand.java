@@ -20,7 +20,7 @@ public class UpdateCommand implements Command {
     public CommandResult execute(CommandContext context) {
         List<Statement> statements = SqlParser.parse(getName() + " " + String.join(" ", context.parameters()));
         if (statements.size() != 1 || !(statements.get(0) instanceof UpdateStatement update)) {
-            return CommandResult.FAILURE.output("Invalid UPDATE syntax. Use: UPDATE <table> SET col = value [WHERE ...]");
+            return CommandResult.failure("Invalid UPDATE syntax. Use: UPDATE <table> SET col = value [WHERE ...]");
         }
         return execute(context, update);
     }
@@ -39,10 +39,10 @@ public class UpdateCommand implements Command {
 
         for (UpdateStatement.Assignment assignment : update.assignments()) {
             if ("rowid".equalsIgnoreCase(assignment.column())) {
-                return CommandResult.FAILURE.output("Updating rowid is not supported");
+                return CommandResult.failure("Updating rowid is not supported");
             }
             if (ExprEvaluator.indexOfColumn(tableColumns, assignment.column()) < 0) {
-                return CommandResult.FAILURE.output("no such column: " + assignment.column());
+                return CommandResult.failure("no such column: " + assignment.column());
             }
         }
 
@@ -67,7 +67,7 @@ public class UpdateCommand implements Command {
 
         String violation = findUniqueViolation(context.writer(), schema, updatedRows);
         if (violation != null) {
-            return CommandResult.FAILURE.output(violation);
+            return CommandResult.failure(violation);
         }
 
         for (BTreeReader.Row row : changedRows) {
@@ -78,7 +78,7 @@ public class UpdateCommand implements Command {
         }
 
         int count = changedRows.size();
-        return CommandResult.SUCCESS.output(count + (count == 1 ? " row updated" : " rows updated"));
+        return CommandResult.success(count + (count == 1 ? " row updated" : " rows updated"));
     }
 
     private String findUniqueViolation(BTreeWriter writer, TableSchema schema, List<BTreeReader.Row> finalRows) {

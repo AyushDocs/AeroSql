@@ -10,12 +10,6 @@ public class SingleCommand implements ExecutionMode {
 
     @Override
     public void run(AeroSQL app) {
-        String input = String.join(" ", commands);
-        for (String cmd : input.split(";")) {
-            cmd = cmd.trim();
-            if (!cmd.isEmpty()) {
-                app.runCommand(cmd);
-            }
-        }
+        app.runCommand(String.join(" ", commands));
     }
 }

@@ -65,9 +65,9 @@ public class CLIDashboard implements AutoCloseable {
 
     public void updateMemoryMetrics(Database db) {
         if (db != null) {
-            memoryMappedBytes = db.memoryMap.capacity();
-            pageCount = db.pageCount;
-            pageSize = db.pageSize;
+            memoryMappedBytes = db.memoryMap().capacity();
+            pageCount = db.pageCount();
+            pageSize = db.pageSize();
         }
     }
 

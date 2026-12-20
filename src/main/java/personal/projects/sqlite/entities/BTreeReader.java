@@ -23,6 +23,53 @@ public class BTreeReader {
         return rows;
     }
 
+    public String describe(int rootPage) {
+        StringBuilder sb = new StringBuilder();
+        describePage(rootPage, 0, new HashSet<>(), sb);
+        return sb.toString().trim();
+    }
+
+    private void describePage(int pageNo, int depth, Set<Integer> seen, StringBuilder sb) {
+        String indent = "  ".repeat(depth);
+        PageType type = pageType(pageNo);
+        sb.append(indent).append("Page ").append(pageNo)
+                .append(" [").append(type).append("] cells=").append(numCells(pageNo));
+        if (type == PageType.INTERIOR_TABLE || type == PageType.INTERIOR_INDEX) {
+            sb.append(" rightmost=").append(rightMostChild(pageNo));
+        }
+        sb.append("\n");
+        if (!seen.add(pageNo)) {
+            return;
+        }
+        if (type == PageType.INTERIOR_TABLE) {
+            for (int off : cellPointers(pageNo, headerLen(type))) {
+                SegmentReader r = new SegmentReader(pageSlice(pageStart(pageNo)));
+                r.goTo(off);
+                int child = r.readInt();
+                long keyRowId = r.readVarInt();
+                sb.append(indent).append("  cell key=rowid=").append(keyRowId)
+                        .append(" -> page ").append(child).append("\n");
+                describePage(child, depth + 1, seen, sb);
+            }
+            describePage(rightMostChild(pageNo), depth + 1, seen, sb);
+        } else if (type == PageType.INTERIOR_INDEX) {
+            for (IndexInteriorCell cell : indexInteriorCells(pageNo)) {
+                sb.append(indent).append("  cell -> page ").append(cell.childPage()).append("\n");
+                describePage(cell.childPage(), depth + 1, seen, sb);
+            }
+            describePage(rightMostChild(pageNo), depth + 1, seen, sb);
+        } else if (type == PageType.LEAF_TABLE) {
+            for (Row row : readTableLeafRows(pageNo)) {
+                sb.append(indent).append("  rowid=").append(row.rowId())
+                        .append(" columns=").append(row.columns()).append("\n");
+            }
+        } else if (type == PageType.LEAF_INDEX) {
+            for (byte[] payload : indexLeafPayloads(pageNo)) {
+                sb.append(indent).append("  record rowid=").append(decodeRowId(payload)).append("\n");
+            }
+        }
+    }
+
     public Set<Integer> allPageNumbers(int root) {
         Set<Integer> pages = new HashSet<>();
         collectPages(root, pages);
@@ -66,39 +113,7 @@ public class BTreeReader {
             reader.goTo(btreeHeaderOffset + 8);
             parsePage(reader.readInt(), rows);
         } else if (pageType == PageType.LEAF_TABLE) {
-            for (int i = 0; i < numCells; i++) {
-                reader.goTo(btreeHeaderOffset + 8 + i * 2);
-                int cellOffset = reader.readShort();
-                reader.goTo(cellOffset);
-
-                long payloadSize = reader.readVarInt();
-                long rowId = reader.readVarInt();
-
-                int payloadStart = (int) reader.getOffset();
-                int headerSize = (int) reader.readVarInt();
-                int headerEnd = payloadStart + headerSize;
-
-                List<Integer> serialTypes = new ArrayList<>();
-                while (reader.getOffset() < headerEnd) {
-                    serialTypes.add((int) reader.readVarInt());
-                }
-
-                List<Object> values = new ArrayList<>();
-                for (int serialType : serialTypes) {
-                    int size = getSerialTypeSize(serialType);
-                    if (serialType == 0) {
-                        values.add(null);
-                    } else if (serialType >= 13 && serialType % 2 != 0) {
-                        values.add(new String(reader.readNBytes(size), StandardCharsets.UTF_8));
-                    } else if (serialType >= 12 && serialType % 2 == 0) {
-                byte[] blobData = reader.readNBytes(size);
-                values.add(blobData);
-                    } else {
-                        values.add(readNumeric(reader, serialType));
-                    }
-                }
-                rows.add(new Row(rowId, values));
-            }
+            rows.addAll(readTableLeafRows(pageNumber));
         }
     }
 
@@ -228,7 +243,7 @@ public class BTreeReader {
         }
         Number rowId = 0L;
         for (int t : types) {
-            int size = getSerialTypeSize(t);
+            int size = RecordCodec.getSerialTypeSize(t);
             if (t == 0 || t >= 12) {
                 if (t >= 12) r.readNBytes(size);
                 rowId = 0L;
@@ -280,7 +295,7 @@ public class BTreeReader {
             }
             List<Object> values = new ArrayList<>();
             for (int serialType : serialTypes) {
-                int size = getSerialTypeSize(serialType);
+                int size = RecordCodec.getSerialTypeSize(serialType);
                 if (serialType == 0) {
                     values.add(null);
                 } else if (serialType >= 13 && serialType % 2 != 0) {
@@ -328,23 +343,6 @@ public class BTreeReader {
             pointers.add(dbFile.getShort(base + i * 2) & 0xFFFF);
         }
         return pointers;
-    }
-
-    private static int getSerialTypeSize(int type) {
-        return switch (type) {
-            case 0, 8, 9 -> 0;
-            case 1 -> 1;
-            case 2 -> 2;
-            case 3 -> 3;
-            case 4 -> 4;
-            case 5 -> 6;
-            case 6, 7 -> 8;
-            default -> {
-                if (type >= 12 && type % 2 == 0) yield (type - 12) / 2;
-                if (type >= 13) yield (type - 13) / 2;
-                throw new IllegalArgumentException("Unknown serial type: " + type);
-            }
-        };
     }
 
     private static Object readNumeric(SegmentReader reader, int type) {

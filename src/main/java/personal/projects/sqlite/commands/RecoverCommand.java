@@ -18,15 +18,15 @@ public class RecoverCommand implements Command {
         Path sourcePath = Path.of(source).toAbsolutePath().normalize();
         Path targetPath = Path.of(target).toAbsolutePath().normalize();
         if (sourcePath.equals(targetPath)) {
-            return CommandResult.FAILURE.output(
+            return CommandResult.failure(
                     "Refusing to overwrite the open database. Choose another output path.");
         }
         try {
-            context.database().memoryMap.force();
+            context.database().memoryMap().force();
             DatabaseRecovery.RecoveryReport report = DatabaseRecovery.recover(sourcePath, targetPath);
-            return CommandResult.SUCCESS.output("Recovered to " + targetPath + "\n" + report.summary());
+            return CommandResult.success("Recovered to " + targetPath + "\n" + report.summary());
         } catch (Exception e) {
-            return CommandResult.FAILURE.output("Recovery failed: " + e.getMessage());
+            return CommandResult.failure("Recovery failed: " + e.getMessage());
         }
     }
 }

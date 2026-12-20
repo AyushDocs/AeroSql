@@ -25,7 +25,7 @@ public class DropCommand implements Command {
         List<Statement> statements = SqlParser.parse(getName() + " " + String.join(" ", context.parameters()));
         if (statements.size() != 1
                 || !(statements.get(0) instanceof DropTableStatement || statements.get(0) instanceof DropIndexStatement)) {
-            return CommandResult.FAILURE.output("Invalid DROP syntax. Use: DROP (TABLE | INDEX) [IF EXISTS] <name>");
+            return CommandResult.failure("Invalid DROP syntax. Use: DROP (TABLE | INDEX) [IF EXISTS] <name>");
         }
         return execute(context, statements.get(0));
     }
@@ -51,9 +51,9 @@ public class DropCommand implements Command {
 
         if (tableEntry == null) {
             if (drop.ifExists()) {
-                return CommandResult.SUCCESS.output("Nothing to drop: no such table " + drop.table());
+                return CommandResult.success("Nothing to drop: no such table " + drop.table());
             }
-            return CommandResult.FAILURE.output("no such table: " + drop.table());
+            return CommandResult.failure("no such table: " + drop.table());
         }
 
         Set<Long> doomed = new HashSet<>();
@@ -69,7 +69,7 @@ public class DropCommand implements Command {
         }
         context.writer().deleteRows(1, doomed);
         freeTrees(context, droppedRoots);
-        return CommandResult.SUCCESS.output("Table " + drop.table() + " dropped.");
+        return CommandResult.success("Table " + drop.table() + " dropped.");
     }
 
     private CommandResult dropIndex(CommandContext context, DropIndexStatement drop) {
@@ -82,14 +82,14 @@ public class DropCommand implements Command {
 
         if (indexEntry == null) {
             if (drop.ifExists()) {
-                return CommandResult.SUCCESS.output("Nothing to drop: no such index " + drop.name());
+                return CommandResult.success("Nothing to drop: no such index " + drop.name());
             }
-            return CommandResult.FAILURE.output("no such index: " + drop.name());
+            return CommandResult.failure("no such index: " + drop.name());
         }
 
         context.writer().deleteRows(1, Set.of(indexEntry.rowId()));
         freeTrees(context, List.of((int) (long) indexEntry.columns().get(3)));
-        return CommandResult.SUCCESS.output("Index " + drop.name() + " dropped.");
+        return CommandResult.success("Index " + drop.name() + " dropped.");
     }
 
     private static void freeTrees(CommandContext context, List<Integer> rootPages) {

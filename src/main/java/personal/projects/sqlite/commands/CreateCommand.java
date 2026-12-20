@@ -24,9 +24,9 @@ public class CreateCommand implements Command {
                 return tableHandler.execute(context, fullCommand);
             else if (fullCommand.matches(INDEX_REGEX))
                 return indexHandler.execute(context, fullCommand);
-            return CommandResult.FAILURE.output("Unsupported CREATE statement. Use CREATE TABLE or CREATE INDEX.");
+            return CommandResult.failure("Unsupported CREATE statement. Use CREATE TABLE or CREATE INDEX.");
         } catch (Exception e) {
-            return CommandResult.FAILURE.output(e.getMessage());
+            return CommandResult.failure(e.getMessage());
         }
     }
 

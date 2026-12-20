@@ -131,10 +131,10 @@ class AeroSQLTest {
     @Test
     void exposesPathAndDatabaseAndClosesCleanly() throws IOException {
         assertEquals(dbFile.toString(), app.dbPath());
-        assertEquals(1, app.database().pageCount);
+        assertEquals(1, app.database().pageCount());
 
         app.runCommand("CREATE TABLE t (a INTEGER)");
-        assertTrue(app.database().pageCount > 0);
+        assertTrue(app.database().pageCount() > 0);
 
         AeroSQL reopened = new AeroSQL(dbFile.toString());
         reopened.close();

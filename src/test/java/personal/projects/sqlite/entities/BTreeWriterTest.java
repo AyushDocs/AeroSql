@@ -30,7 +30,7 @@ class BTreeWriterTest {
         dbDir = Files.createTempDirectory("aerosql-btree");
         db = Database.open(dbDir.resolve("btree.db").toString());
         writer = new BTreeWriter(db);
-        reader = new BTreeReader(db.memoryMap, db.pageSize);
+        reader = new BTreeReader(db.memoryMap(), db.pageSize());
     }
 
     @AfterEach
@@ -44,7 +44,7 @@ class BTreeWriterTest {
     }
 
     private List<BTreeReader.Row> read(int root) {
-        return new BTreeReader(db.memoryMap, db.pageSize).readTable(root);
+        return new BTreeReader(db.memoryMap(), db.pageSize()).readTable(root);
     }
 
     @Test
@@ -62,7 +62,7 @@ class BTreeWriterTest {
             assertEquals(i + 1, rows.get(i).rowId());
             assertEquals(List.of((long) (i + 1), "row-" + (i + 1)), rows.get(i).columns());
         }
-        assertTrue(db.pageCount > 2, "expected the tree to have grown past the root page");
+        assertTrue(db.pageCount() > 2, "expected the tree to have grown past the root page");
     }
 
     @Test
@@ -206,7 +206,7 @@ class BTreeWriterTest {
         }
 
         int freeBefore = db.freePages().size();
-        int pagesBefore = db.pageCount;
+        int pagesBefore = db.pageCount();
         writer.freeTree(root);
         int freed = db.freePages().size();
         assertTrue(freed > freeBefore + 10,
@@ -214,7 +214,7 @@ class BTreeWriterTest {
         assertTrue(db.freePages().contains(root), "the root page itself is in the set");
 
         int reused = db.allocatePage();
-        assertEquals(pagesBefore, db.pageCount, "pageCount must not grow when reusing free pages");
+        assertEquals(pagesBefore, db.pageCount(), "pageCount must not grow when reusing free pages");
         assertEquals(freed - 1, db.freePages().size());
         assertTrue(reused > 0);
     }
@@ -224,7 +224,7 @@ class BTreeWriterTest {
         int root = writer.createTableRoot();
         writer.insertRowWithId(root, 1, List.of("hello"));
 
-        BTreeReader direct = new BTreeReader(db.memoryMap, db.pageSize);
+        BTreeReader direct = new BTreeReader(db.memoryMap(), db.pageSize());
         assertEquals(List.of("hello"), direct.readRowById(root, 1L).columns());
         assertEquals(1, direct.readTable(root).size());
     }

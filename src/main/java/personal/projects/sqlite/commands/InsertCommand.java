@@ -3,6 +3,7 @@ package personal.projects.sqlite.commands;
 import java.util.ArrayList;
 import java.util.List;
 
+import personal.projects.sqlite.domain.UserRow;
 import personal.projects.sqlite.entities.BTreeWriter;
 import personal.projects.sqlite.parser.InsertStatement;
 import personal.projects.sqlite.parser.SqlParser;
@@ -17,9 +18,12 @@ public class InsertCommand implements Command {
 
     @Override
     public CommandResult execute(CommandContext context) {
+        if (isShorthand(context.parameters())) {
+            return executeShorthand(context);
+        }
         List<Statement> statements = SqlParser.parse(getName() + " " + String.join(" ", context.parameters()));
         if (statements.size() != 1 || !(statements.get(0) instanceof InsertStatement insert)) {
-            return CommandResult.FAILURE.output("Invalid INSERT syntax. Use: INSERT INTO <table> (cols)? VALUES (values)");
+            return CommandResult.failure("Invalid INSERT syntax. Use: INSERT INTO <table> (cols)? VALUES (values)");
         }
         return execute(context, insert);
     }
@@ -30,6 +34,30 @@ public class InsertCommand implements Command {
             return executeInsert(context, insert);
         }
         return execute(context);
+    }
+
+    private static boolean isShorthand(List<String> parameters) {
+        return !parameters.isEmpty() && !parameters.get(0).equalsIgnoreCase("INTO");
+    }
+
+    private CommandResult executeShorthand(CommandContext context) {
+        List<String> parameters = context.parameters();
+        if (parameters.size() != 3) {
+            return CommandResult.failure("Invalid insert syntax. Use: insert <id> <username> <email>");
+        }
+        UserRow user;
+        try {
+            user = UserRow.parse(parameters.get(0), parameters.get(1), parameters.get(2));
+        } catch (IllegalArgumentException e) {
+            return CommandResult.failure(e.getMessage());
+        }
+        UserRepository users = new UserRepository(context.database());
+        users.ensureTable();
+        if (users.exists(user.id())) {
+            return CommandResult.failure("Duplicate ID: " + user.id());
+        }
+        users.save(user);
+        return CommandResult.success("1 row inserted into users");
     }
 
     private CommandResult executeInsert(CommandContext context, InsertStatement insert) {
@@ -52,7 +80,7 @@ public class InsertCommand implements Command {
                 while (padded.size() < tableColumns.size()) padded.add(null);
                 orderedValues = padded;
             } else if (values.size() > tableColumns.size()) {
-                return CommandResult.FAILURE.output("Table " + tableName + " has " + tableColumns.size()
+                return CommandResult.failure("Table " + tableName + " has " + tableColumns.size()
                         + " columns but " + values.size() + " values were supplied");
             } else {
                 orderedValues = values;
@@ -64,13 +92,13 @@ public class InsertCommand implements Command {
                 for (String col : index.columns()) {
                     int idx = ExprEvaluator.indexOfColumn(tableColumns, col);
                     if (idx < 0 || idx >= orderedValues.size()) {
-                        return CommandResult.FAILURE.output("Cannot maintain index " + index.name()
+                        return CommandResult.failure("Cannot maintain index " + index.name()
                                 + ": column '" + col + "' missing from INSERT.");
                     }
                     keyValues.add(orderedValues.get(idx));
                 }
                 if (index.unique() && writer.indexHasKeyPrefix(index.rootPage(), keyValues)) {
-                    return CommandResult.FAILURE.output("UNIQUE constraint failed: " + index.name());
+                    return CommandResult.failure("UNIQUE constraint failed: " + index.name());
                 }
                 writer.insertIndexKey(index.rootPage(), keyValues, rowId);
             }
@@ -79,7 +107,7 @@ public class InsertCommand implements Command {
             inserted++;
         }
 
-        return CommandResult.SUCCESS.output(inserted + (inserted == 1
+        return CommandResult.success(inserted + (inserted == 1
                 ? " row inserted into " : " rows inserted into ") + tableName);
     }
 

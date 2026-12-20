@@ -23,9 +23,9 @@ public class TablesCommand implements Command {
             .collect(Collectors.joining("  "));
 
         if (tableList.isEmpty()) {
-            return CommandResult.SUCCESS.output("No tables found.");
+            return CommandResult.success("No tables found.");
         }
 
-        return CommandResult.SUCCESS.output(tableList);
+        return CommandResult.success(tableList);
     }
 }

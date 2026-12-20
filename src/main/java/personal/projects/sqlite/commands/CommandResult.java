@@ -1,22 +1,19 @@
 package personal.projects.sqlite.commands;
 
-import lombok.Getter;
-import lombok.experimental.Accessors;
+public record CommandResult(boolean success, String output) {
 
-public enum CommandResult {
-    SUCCESS, FAILURE;
-
-    @Getter
-    @Accessors(fluent = true)
-    private String output;
-
-    public CommandResult output(String output) {
-        this.output = output;
-        return this;
+    public CommandResult {
+        if (output == null) {
+            output = "";
+        }
     }
 
-    public boolean isSuccess() {
-        return this == SUCCESS;
+    public static CommandResult success(String output) {
+        return new CommandResult(true, output);
+    }
+
+    public static CommandResult failure(String output) {
+        return new CommandResult(false, output);
     }
 
     @Override

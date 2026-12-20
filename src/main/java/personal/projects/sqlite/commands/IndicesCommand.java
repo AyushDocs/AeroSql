@@ -25,9 +25,9 @@ public class IndicesCommand implements Command {
                 .collect(Collectors.toList());
 
         if (indices.isEmpty()) {
-            return CommandResult.SUCCESS.output("No indices found" + (filterTable != null ? " for table: " + filterTable : ""));
+            return CommandResult.success("No indices found" + (filterTable != null ? " for table: " + filterTable : ""));
         }
 
-        return CommandResult.SUCCESS.output(String.join("\n", indices));
+        return CommandResult.success(String.join("\n", indices));
     }
 }

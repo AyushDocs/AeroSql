@@ -19,7 +19,7 @@ public class CreateIndexHandler {
     public CommandResult execute(CommandContext context, String fullCommand) {
         Matcher m = INDEX_PATTERN.matcher(fullCommand);
         if (!m.find()) {
-            return CommandResult.FAILURE.output("Invalid CREATE INDEX syntax. Use: CREATE INDEX <name> ON <table> (col, ...)");
+            return CommandResult.failure("Invalid CREATE INDEX syntax. Use: CREATE INDEX <name> ON <table> (col, ...)");
         }
 
         boolean unique = m.group(1) != null;
@@ -28,14 +28,14 @@ public class CreateIndexHandler {
         String tableName = m.group(4);
         List<String> columns = CreateTableHandler.parseColumnNames(m.group(5));
         if (columns.isEmpty()) {
-            return CommandResult.FAILURE.output("CREATE INDEX requires at least one column.");
+            return CommandResult.failure("CREATE INDEX requires at least one column.");
         }
 
         requireTableExists(context.reader(), tableName);
 
         if (indexExists(context.reader(), indexName)) {
-            if (ifNotExists) return CommandResult.SUCCESS.output("Index " + indexName + " already exists (no-op).");
-            return CommandResult.FAILURE.output("Index already exists: " + indexName);
+            if (ifNotExists) return CommandResult.success("Index " + indexName + " already exists (no-op).");
+            return CommandResult.failure("Index already exists: " + indexName);
         }
 
         String tableSql = findTableSql(context.reader(), tableName);
@@ -50,23 +50,23 @@ public class CreateIndexHandler {
 
         backfillIndex(context, writer, rootPage, tableName, columns);
 
-        return CommandResult.SUCCESS.output((unique ? "UNIQUE index " : "Index ") + indexName + " created on " + tableName + ".");
+        return CommandResult.success((unique ? "UNIQUE index " : "Index ") + indexName + " created on " + tableName + ".");
     }
 
     public CommandResult execute(CommandContext context, CreateIndexStatement statement) {
         String tableName = statement.table();
         List<String> columns = statement.columns();
         if (columns.isEmpty()) {
-            return CommandResult.FAILURE.output("CREATE INDEX requires at least one column.");
+            return CommandResult.failure("CREATE INDEX requires at least one column.");
         }
 
         requireTableExists(context.reader(), tableName);
 
         if (indexExists(context.reader(), statement.name())) {
             if (statement.ifNotExists()) {
-                return CommandResult.SUCCESS.output("Index " + statement.name() + " already exists (no-op).");
+                return CommandResult.success("Index " + statement.name() + " already exists (no-op).");
             }
-            return CommandResult.FAILURE.output("Index already exists: " + statement.name());
+            return CommandResult.failure("Index already exists: " + statement.name());
         }
 
         String tableSql = findTableSql(context.reader(), tableName);
@@ -81,7 +81,7 @@ public class CreateIndexHandler {
 
         backfillIndex(context, writer, rootPage, tableName, columns);
 
-        return CommandResult.SUCCESS.output((statement.unique() ? "UNIQUE index " : "Index ")
+        return CommandResult.success((statement.unique() ? "UNIQUE index " : "Index ")
                 + statement.name() + " created on " + tableName + ".");
     }
 

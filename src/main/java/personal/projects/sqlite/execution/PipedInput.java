@@ -8,21 +8,15 @@ public class PipedInput implements ExecutionMode {
 
     @Override
     public void run(AeroSQL app) {
-        Scanner scanner = new Scanner(System.in);
-        while (true) {
-            System.out.print("aerosql> ");
-            if (!scanner.hasNextLine()) break;
-            String line = scanner.nextLine().trim();
-            if (line.isEmpty()) continue;
-            if (line.equalsIgnoreCase(".exit") || line.equalsIgnoreCase(".quit")) break;
-            for (String cmd : line.split(";")) {
-                cmd = cmd.trim();
-                if (!cmd.isEmpty()) {
-                    try {
-                        app.runCommand(cmd);
-                    } catch (Exception e) {
-                        System.err.println("Error: " + e.getMessage());
-                    }
+        try (Scanner scanner = new Scanner(System.in)) {
+            while (scanner.hasNextLine()) {
+                String line = scanner.nextLine().trim();
+                if (line.isEmpty()) continue;
+                if (line.equalsIgnoreCase(".exit") || line.equalsIgnoreCase(".quit")) break;
+                try {
+                    app.runCommand(line);
+                } catch (Exception e) {
+                    System.err.println("Error: " + e.getMessage());
                 }
             }
         }
