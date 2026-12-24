@@ -138,6 +138,35 @@ Local run (Dec 2026, `--runs=3 --lookups=1000`, medians):
 
 **Reading these numbers honestly:** AeroSQL is consistently slower than SQLite — expected, and not hidden. SQLite is a 20+ year-old, heavily optimized C engine with a prepared-statement cache and page cache; AeroSQL re-lexes/re-parses every statement, re-resolves the table schema (a `sqlite_master` scan) on every query, allocates fresh reader/writer objects per statement, and formats results through the console table, all from the JVM. Bulk insert additionally pays an O(n) `nextRowId` scan per row (O(n²) overall; tracked in `REQUIREMENTS.md` §5). The gap is constant-factor overhead, not algorithmic: on indexed equality lookups AeroSQL does a genuine pruned B-tree descent (binary-searching separator keys, then descending by rowid), so its per-lookup cost stays flat (~0.2–0.8 ms/lookup incl. noise) as the table grows 10×, where a full scan would scale linearly. No performance figure from this table belongs on a resume; the honest claim is "correct indexed B-tree execution, ~5× off a mature C engine, gap understood and itemized".
 
+### Indexed point lookups at 100K / 1M rows (21 Dec 2026, reproducible)
+
+The table above is the older, smaller harness; its indexed-lookup row includes `sqlite3` CLI process startup per batch and is superseded for indexed lookups by this measurement. Raw per-batch numbers: [`bench_results.csv`](bench_results.csv). Harness: [`bench/BenchHarness.java`](bench/BenchHarness.java), DB builder: [`bench/build_databases.py`](bench/build_databases.py) (measurement only — no engine code was changed).
+
+**Method.** Databases built with Python `sqlite3` (SQLite 3.45.1), not AeroSQL: `t(id INTEGER PRIMARY KEY, k INTEGER, payload TEXT)`, `k = Random(42).randrange(N)` per row, `payload = "payload-%08d"`, one transaction, then `CREATE INDEX idx_k ON t(k)`; `PRAGMA integrity_check` → `ok` (page size 4096; 986 pages at 100K, 10038 at 1M). No-index copies (`bench_*_noidx.db`, index dropped + `VACUUM`) give the scan cells. Lookup keys: `Random(20261221)` sample of 1000 existing `k` values, identical list for both engines. Correctness first: AeroSQL vs SQLite row sets matched on 100 random lookups at both sizes (and file MD5s were unchanged by AeroSQL reads). Index use was proved with temporary `AtomicLong` counters in `SelectCommand`/`BTreeReader` (indexed DBs: 10/10 lookups took an index plan and `prunedExact`, 30 index pages visited per 10 lookups, at both sizes; no-index copies: 10/10 full scans, 0 pruned calls) — the counters were removed before timing (`git diff src/` clean, all 107 tests pass). Timing is in-process in one JVM per size: AeroSQL via `SqlParser.parse` + `Database.execute` per lookup (database opened once per cell, result string consumed by a sink checksum, no stdout printing); SQLite via sqlite-jdbc 3.47.2.0 (bundled SQLite 3.47.2) with a reused `PreparedStatement`. Per cell: 2 warmup batches discarded, then 7 timed batches — 1,000 lookups/batch indexed, 20/batch for the full scan (first 20 keys); median/min/max over the 7. All timed batches ran with the DB files in the OS page cache (4 MB / 41 MB; a cold-cache run was not done — `drop_caches` needs root). Machine: Intel Core i7-10510U (4 cores / 8 threads), 15.7 GiB RAM, Ubuntu 24.04.5 LTS (kernel 7.0.0-44), OpenJDK 21.0.13.1, JVM flags `-Xms256m -Xmx2g`, desktop machine with background load present (see limitations).
+
+```bash
+python3 bench/build_databases.py
+export JAVA_HOME=/usr/lib/jvm/java-21-openjdk-amd64
+mvn -o clean package -DskipTests
+CP="target/aerosql.jar:$HOME/.m2/repository/org/xerial/sqlite-jdbc/3.47.2.0/sqlite-jdbc-3.47.2.0.jar:$HOME/.m2/repository/org/slf4j/slf4j-api/2.0.17/slf4j-api-2.0.17.jar"
+javac -cp "$CP" -d bench/classes bench/BenchHarness.java
+java -cp "bench/classes:$CP" BenchHarness verify bench_100k.db bench/keys_100k.txt 100
+java -cp "bench/classes:$CP" BenchHarness verify bench_1m.db  bench/keys_1m.txt 100
+java -Xms256m -Xmx2g -cp "bench/classes:$CP" BenchHarness measure 100K bench_100k.db bench_100k_noidx.db bench/keys_100k.txt bench/results_100k.csv
+java -Xms256m -Xmx2g -cp "bench/classes:$CP" BenchHarness measure 1M   bench_1m.db   bench_1m_noidx.db   bench/keys_1m.txt   bench/results_1m.csv
+head -1 bench/results_100k.csv > bench_results.csv && tail -n +2 bench/results_100k.csv >> bench_results.csv && tail -n +2 bench/results_1m.csv >> bench_results.csv
+python3 bench/summarize.py bench_results.csv
+```
+
+| Size | AeroSQL indexed | SQLite indexed | AeroSQL full scan |
+|------|-----------------|----------------|-------------------|
+| 100K | 188.7 [157.5-265.0] | 13.7 [11.6-15.7] | 26909.5 [26615.9-28630.1] |
+| 1M | 223.9 [153.2-354.4] | 16.4 [13.2-22.1] | 518954.4 [513702.6-941010.7] |
+
+(Microseconds per lookup, median [min-max] over 7 timed batches.) AeroSQL indexed is ~13.7× (100K) / ~13.6× (1M) slower than SQLite indexed, but ~143× / ~2318× faster than its own full scan at the same predicate. AeroSQL indexed median grows only 188.7 → 223.9 µs (+19%) from 100K to 1M — roughly flat/log-like, though within the noise below — while the full scan grows ~19×.
+
+**Limitations / anomalies in this run:** variance across the 7 batches exceeds 20% in five of six cells (AeroSQL indexed spread is 57% at 100K and 90% at 1M; batch 2 spikes at both sizes and later batches trend down, suggesting 2 warmup batches may not fully JIT/frequency-ramp this laptop CPU, whose scaling governor was in powersave). The 1M full-scan batches 5–7 jumped to ~898/941/640 ms per scan after four stable ~514–519 ms batches (unexplained; possibly GC pressure or throttling — the median is unaffected). Keys are uniform-random integers repeated identically every batch, all runs are warm-page-cache on one machine with other desktop processes present, and the SQLite side reuses a prepared statement while AeroSQL re-parses and formats a console table per lookup — that asymmetry is part of AeroSQL's real per-query cost today, and is why the honest resume claim is the scan-vs-indexed scaling above, not parity with SQLite.
+
 ## 🔄 SQLite File Compatibility
 
 AeroSQL writes real SQLite database files that the standard `sqlite3` CLI can open,
