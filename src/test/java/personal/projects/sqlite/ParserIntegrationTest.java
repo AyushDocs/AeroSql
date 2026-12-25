@@ -393,7 +393,9 @@ class ParserIntegrationTest {
             assertTrue(reader.readTable(1).isEmpty(), "expected sqlite_master to be empty");
 
             List<Statement> statements = SqlParser.parse("SELECT * FROM t");
-            assertThrows(Exception.class, () -> db.execute(statements.get(0)));
+            var selectResult = db.execute(statements.get(0));
+            assertFalse(selectResult.success(), "expected failure result for missing table");
+            assertTrue(selectResult.output().contains("Table not found: t"), selectResult.output());
 
             assertTrue(exec(db, "DROP TABLE IF EXISTS t").success());
             List<Statement> again = SqlParser.parse("DROP TABLE t");
