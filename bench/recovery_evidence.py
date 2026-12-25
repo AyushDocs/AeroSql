@@ -109,33 +109,78 @@ def build_base(path):
     return pages[0], pages[1], roots  # alpha leaf pages, gamma leaf pages, table roots
 
 
-def cli_dump(db, sql):
-    rc, out, err = run([SQLITE3_BIN, str(db), sql], timeout=60)
-    if rc != 0:
-        return None, (err.strip().splitlines() or ["sqlite3 error"])[0][:80]
-    lines = out.splitlines()
-    # sqlite3 CLI prints errors on stdout rows for some failures; treat a leading
-    # "Error:" line as failure.
-    if lines and lines[0].startswith("Error:"):
-        return None, lines[0][:80]
-    return lines, ""
+def _surrogate_decode(b):
+    return b.decode("utf-8", "surrogateescape")
 
 
-def measure(db, expected):
-    """Return (integrity, {table: (recovered_count, matched_count, err)})."""
+def _connect_ro(db):
+    con = pysq.connect(f"file:{db}?mode=ro", uri=True)
+    con.text_factory = _surrogate_decode
+    return con
+
+
+def empty_result(err=""):
+    return {t: {"named": 0, "matched": 0, "altered": 0, "missing": 0, "err": err} for t in TABLES}, 0, {t: 0 for t in TABLES}
+
+
+def measure(db, expected, root_to_table):
+    """Typed row-level measurement of a recovered database.
+
+    Returns (integrity, per_table, lost_total, lost_matched_by_table) where
+    per_table[t] = {named, matched, altered, missing, err}:
+      named    rows present in the named table,
+      matched  of those, rowid present with contents exactly equal to the original,
+      altered  of those, rowid present but contents differ,
+      missing  original rowids neither matched/altered in the named table nor
+               matched in lost_and_found.
+    lost_and_found rows (sqlite3 .recover only) are counted separately; a lost
+    row "matches" when its reconstructed tuple equals the original row with the
+    same rowid in the table its rootpgno identifies. Index-derived lost rows
+    (rootpgno of the index) count toward lost_total but match no table row.
+    """
     rc, out, err = run([SQLITE3_BIN, str(db), "PRAGMA integrity_check;"], timeout=60)
     first = (out.strip().splitlines() or [""])[0]
     integrity = first if rc == 0 and first == "ok" else f"FAIL(exit={rc}): {first[:60]}"
-    result = {}
+    result, lost_total, lost_matched = empty_result()
     for t in TABLES:
-        lines, e = cli_dump(db, DUMP_SQL[t])
-        if lines is None:
-            result[t] = (None, None, e)
-        else:
-            exp_set = set(expected[t])
-            matched = sum(1 for ln in lines if ln in exp_set)
-            result[t] = (len(lines), matched, "")
-    return integrity, result
+        result[t]["missing"] = len(expected[t])
+    try:
+        con = _connect_ro(db)
+        try:
+            names = {r[0] for r in con.execute("SELECT name FROM sqlite_master")}
+            rec_rowids = {}
+            for t in TABLES:
+                if t not in names:
+                    continue
+                rows = con.execute(f"SELECT rowid, * FROM {t} ORDER BY rowid").fetchall()
+                rec = {rid: tuple(vals) for rid, *vals in rows}
+                rec_rowids[t] = set(rec.keys())
+                result[t]["named"] = len(rec)
+                result[t]["matched"] = sum(1 for rid, tup in rec.items() if expected[t].get(rid) == tup)
+                result[t]["altered"] = sum(1 for rid, tup in rec.items()
+                                             if rid in expected[t] and expected[t][rid] != tup)
+            lost_rowids = {t: set() for t in TABLES}
+            if "lost_and_found" in names:
+                lrows = con.execute(
+                    "SELECT rootpgno, id, c0, c1, c2 FROM lost_and_found").fetchall()
+                lost_total = len(lrows)
+                for rootpgno, rid, c0, c1, c2 in lrows:
+                    t = root_to_table.get(rootpgno)
+                    if t is None or rid is None:
+                        continue
+                    tup = (c0, c1, c2) if t == "beta" else (c0, c1)
+                    if expected[t].get(rid) == tup:
+                        lost_matched[t] += 1
+                        lost_rowids[t].add(rid)
+            for t in TABLES:
+                present = rec_rowids.get(t, set()) | lost_rowids[t]
+                result[t]["missing"] = sum(1 for rid in expected[t] if rid not in present)
+        finally:
+            con.close()
+    except Exception as e:  # unreadable recovered file: report, do not crash the evidence run
+        for t in TABLES:
+            result[t]["err"] = str(e)[:80]
+    return integrity, result, lost_total, lost_matched
 
 
 def _varint(data, pos):
@@ -228,16 +273,25 @@ def damage_cases(base_bytes, alpha_leaves, gamma_root):
     return cases
 
 
-def fmt_counts(result):
+def fmt_totals(result, lost_total, lost_matched):
+    named = sum(result[t]["named"] for t in TABLES)
+    matched = sum(result[t]["matched"] for t in TABLES)
+    altered = sum(result[t]["altered"] for t in TABLES)
+    missing = sum(result[t]["missing"] for t in TABLES)
+    lostm = sum(lost_matched.values())
+    return (f"named {named}, matched {matched}, altered {altered}, missing {missing}; "
+            f"lost_and_found {lost_total} (matched {lostm})")
+
+
+def fmt_per_table(result):
     parts = []
     for t in TABLES:
-        cnt, matched, err = result[t]
-        if cnt is None:
-            parts.append(f"{t}: err({err})")
+        r = result[t]
+        if r["err"]:
+            parts.append(f"{t}: err({r['err']})")
         else:
-            parts.append(f"{t} {cnt} (matched {matched})")
-    total = sum(result[t][0] for t in TABLES if result[t][0] is not None)
-    return "; ".join(parts) + f"  [total {total}]"
+            parts.append(f"{t} named {r['named']}/matched {r['matched']}/altered {r['altered']}/missing {r['missing']}")
+    return "; ".join(parts)
 
 
 def main():
@@ -258,14 +312,17 @@ def main():
         alpha_leaves, _gamma_leaves, roots = build_base(base)
         base_bytes = base.read_bytes()
         page_count = len(base_bytes) // PAGE_SIZE
+        root_to_table = {root: name for name, root in roots.items()}
         expected = {}
         original_counts = {}
-        for t in TABLES:
-            lines, e = cli_dump(base, DUMP_SQL[t])
-            if lines is None:
-                sys.exit(f"cannot dump original {t}: {e}")
-            expected[t] = lines
-            original_counts[t] = len(lines)
+        bcon = _connect_ro(base)
+        try:
+            for t in TABLES:
+                rows = bcon.execute(f"SELECT rowid, * FROM {t} ORDER BY rowid").fetchall()
+                expected[t] = {rid: tuple(vals) for rid, *vals in rows}
+                original_counts[t] = len(rows)
+        finally:
+            bcon.close()
 
         cases = damage_cases(base_bytes, alpha_leaves, roots["gamma"])
         rows = []
@@ -281,10 +338,10 @@ def main():
             rc, so, se = run([java_bin(), "-jar", str(JAR), "--recover", str(damaged), str(aero_out)])
             h_aero = sha256(damaged)
             if rc == 0 and aero_out.exists():
-                aero_integrity, aero_res = measure(aero_out, expected)
+                aero_integrity, aero_res, aero_lost, aero_lostm = measure(aero_out, expected, root_to_table)
                 aero_exit = "ok"
             else:
-                aero_integrity, aero_res = "-", {t: (None, None, "recover failed") for t in TABLES}
+                aero_integrity, aero_res, aero_lost, aero_lostm = "-", empty_result("recover failed")[0], 0, {t: 0 for t in TABLES}
                 aero_exit = f"exit {rc}: {((se or so).strip().splitlines() or [''])[0][:70]}"
 
             # sqlite3 .recover
@@ -304,20 +361,25 @@ def main():
                 pso = pso_b.decode("utf-8", "replace")
                 pse = pse_b.decode("utf-8", "replace")
                 if prc == 0:
-                    lite_integrity, lite_res = measure(rec_db, expected)
+                    lite_integrity, lite_res, lite_lost, lite_lostm = measure(rec_db, expected, root_to_table)
                     lite_exit = "ok"
                 else:
-                    lite_integrity, lite_res = "-", {t: (None, None, "apply failed") for t in TABLES}
+                    lite_integrity, lite_res, lite_lost, lite_lostm = "-", empty_result("apply failed")[0], 0, {t: 0 for t in TABLES}
                     lite_exit = f"apply exit {prc}"
             else:
                 lite_integrity = "-"
-                lite_res = {t: (None, None, "n/a") for t in TABLES}
+                lite_res, lite_lost, lite_lostm = empty_result("n/a")[0], 0, {t: 0 for t in TABLES}
                 err0 = ((se2.strip().splitlines() or sql_lines[:1] or [""])[0])[:70]
                 lite_exit = f"unavailable (exit {rc2}: {err0})"
 
             unchanged = (h0 == h_aero == h_sqlite)
-            rows.append((name, aero_exit, fmt_counts(aero_res), aero_integrity,
-                         lite_exit, fmt_counts(lite_res), lite_integrity, unchanged))
+            rows.append({
+                "name": name, "unchanged": unchanged,
+                "aero_exit": aero_exit, "aero_integrity": aero_integrity,
+                "aero_res": aero_res, "aero_lost": aero_lost, "aero_lostm": aero_lostm,
+                "lite_exit": lite_exit, "lite_integrity": lite_integrity,
+                "lite_res": lite_res, "lite_lost": lite_lost, "lite_lostm": lite_lostm,
+            })
             print(f"done: {name}", file=sys.stderr)
 
         md = []
@@ -333,17 +395,29 @@ def main():
                   + ", ".join(f"{t}={original_counts[t]}" for t in TABLES)
                   + f" (total {sum(original_counts.values())}), 1 index, 1 overflow BLOB row (20,000 bytes).\n")
         md.append("Method: each case damages a fresh copy of the base DB. AeroSQL recovery is "
-                  "`java -jar target/aerosql.jar --recover damaged.db out.db`; the recovered file is then "
-                  "opened with the sqlite3 CLI for `PRAGMA integrity_check`, per-table row counts, and a "
-                  "full-content dump comparison against the original rows (\"matched\" = recovered rows whose "
-                  "complete contents equal an original row). sqlite3 recovery is `sqlite3 damaged.db .recover` "
-                  "piped into a fresh database, measured the same way. The damaged input's SHA-256 is checked "
-                  "before/after both attempts.\n")
-        md.append("| Damage case | AeroSQL --recover | AeroSQL rows recovered (matched) | AeroSQL integrity_check | sqlite3 .recover | sqlite3 rows recovered (matched) | sqlite3 integrity_check | input unchanged |")
-        md.append("|---|---|---|---|---|---|---|---|")
+                  "`java -jar target/aerosql.jar --recover damaged.db out.db`; sqlite3 recovery is "
+                  "`sqlite3 damaged.db .recover` piped into a fresh database. Both outputs are then "
+                  "opened with the sqlite3 CLI for `PRAGMA integrity_check` and compared row by row "
+                  "(typed values, keyed by rowid) against the original database: *named* = rows present "
+                  "in the named table, *matched* = present with contents exactly equal to the original, "
+                  "*altered* = present under the same rowid with different contents, *missing* = original "
+                  "rowids neither matched/altered in the named table nor matched in `lost_and_found`. "
+                  "Rows that `.recover` could not place in a named table land in its `lost_and_found` "
+                  "table (keyed by source root page); those are counted separately, including index-derived "
+                  "entries in the lost total. AeroSQL has no `lost_and_found` (salvage recreates named "
+                  "tables or drops unreadable rows). The damaged input's SHA-256 is checked before/after "
+                  "both attempts.\n")
+        md.append("| Damage case | AeroSQL rows (named/matched/altered/missing; lost_and_found) | AeroSQL integrity_check | sqlite3 rows (named/matched/altered/missing; lost_and_found) | sqlite3 integrity_check | input unchanged |")
+        md.append("|---|---|---|---|---|---|")
         for r in rows:
-            md.append(f"| {r[0]} | {r[1]} | {r[2]} | {r[3]} | {r[4]} | {r[5]} | {r[6]} | {'yes' if r[7] else '**NO**'} |")
-        failed = [r[0] for r in rows if not r[7]]
+            md.append(f"| {r['name']} | {fmt_totals(r['aero_res'], r['aero_lost'], r['aero_lostm'])} | {r['aero_integrity']} | {fmt_totals(r['lite_res'], r['lite_lost'], r['lite_lostm'])} | {r['lite_integrity']} | {'yes' if r['unchanged'] else '**NO**'} |")
+        md.append("")
+        md.append("Per-table detail (named/matched/altered/missing per table):\n")
+        md.append("| Damage case | AeroSQL | sqlite3 |")
+        md.append("|---|---|---|")
+        for r in rows:
+            md.append(f"| {r['name']} | {fmt_per_table(r['aero_res'])} | {fmt_per_table(r['lite_res'])}; lost_and_found total {r['lite_lost']} (matched per table: " + ", ".join(f"{t} {r['lite_lostm'][t]}" for t in TABLES) + ") |")
+        failed = [r["name"] for r in rows if not r["unchanged"]]
         md.append("")
         md.append("Input-unchanged check: " + ("all cases passed." if not failed else f"FAILED for: {failed}."))
         OUT_MD.write_text("\n".join(md) + "\n")
