@@ -50,6 +50,11 @@ final class TableBTree {
             byLeaf.computeIfAbsent(leafPageForRow(rootPage, rowId), k -> new ArrayList<>()).add(rowId);
         }
         int removed = 0;
+        java.util.List<Integer> emptiedLeaves = new java.util.ArrayList<>();
+        // Phase 1: remove cells from leaves (no structural changes yet, so the
+        // upfront leaf grouping stays valid). Phase 2 below detaches emptied
+        // leaves; detaching earlier could collapse/copy a leaf that a later
+        // group still references, leaving a ghost copy of its rows behind.
         for (Map.Entry<Integer, List<Long>> entry : byLeaf.entrySet()) {
             int leaf = entry.getKey();
             Set<Long> ids = new HashSet<>(entry.getValue());
@@ -70,9 +75,13 @@ final class TableBTree {
                     pages.freeOverflowChain(removedCell.firstOverflowPage);
                 }
             }
-            if (cells.isEmpty() && removed > 0) {
-                detachEmptyLeaf(rootPage, leaf);
+            if (cells.isEmpty() && before > cells.size()) {
+                emptiedLeaves.add(leaf);
             }
+        }
+        // Phase 2: detach leaves emptied above (paths are recomputed per leaf).
+        for (int leaf : emptiedLeaves) {
+            detachEmptyLeaf(rootPage, leaf);
         }
         if (removed > 0) database.bumpChangeCounter();
         return removed;
