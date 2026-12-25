@@ -107,6 +107,45 @@ class DatabaseRecoveryTest {
     }
 
     @Test
+    void repairsZeroedPageSizeInHeader() throws Exception {
+        Path source = createDatabase();
+        byte[] bytes = Files.readAllBytes(source);
+        bytes[16] = 0;
+        bytes[17] = 0;
+        Files.write(source, bytes);
+
+        Path target = dir.resolve("pagesize-zero-recovered.db");
+        DatabaseRecovery.RecoveryReport report = DatabaseRecovery.recover(source, target);
+
+        assertEquals(4096, report.pageSize());
+        try (Database database = Database.open(target.toString())) {
+            String output = selectAll(database);
+            assertTrue(output.contains("one"), output);
+            assertTrue(output.contains("two"), output);
+        }
+    }
+
+    @Test
+    void repairsFullyZeroedHeader() throws Exception {
+        Path source = createDatabase();
+        byte[] bytes = Files.readAllBytes(source);
+        java.util.Arrays.fill(bytes, 0, 100, (byte) 0);
+        Files.write(source, bytes);
+
+        Path target = dir.resolve("header-zero-recovered.db");
+        DatabaseRecovery.RecoveryReport report = DatabaseRecovery.recover(source, target);
+
+        assertEquals(4096, report.pageSize());
+        assertEquals(1, report.tables(), report.summary());
+        assertEquals(2, report.rows(), report.summary());
+        try (Database database = Database.open(target.toString())) {
+            String output = selectAll(database);
+            assertTrue(output.contains("one"), output);
+            assertTrue(output.contains("two"), output);
+        }
+    }
+
+    @Test
     void refusesToOverwriteTheSourceDatabase() throws Exception {
         Path source = createDatabase();
         assertThrows(IOException.class, () -> DatabaseRecovery.recover(source, source));
