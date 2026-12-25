@@ -184,6 +184,10 @@ public class Database implements AutoCloseable {
             java.util.Iterator<Integer> it = freePages.iterator();
             int page = it.next();
             it.remove();
+            // Write the freelist header through *before* returning the page, so the
+            // on-disk header never lists this page as free once the caller writes
+            // live data into it. Trunk pages are rewritten first, header fields last.
+            persistFreelist();
             memoryMap.put((int) ((long) page * pageSize - 1), (byte) 0);
             return page;
         }
@@ -222,10 +226,15 @@ public class Database implements AutoCloseable {
         memoryMap.putInt(VERSION_VALID_FOR_OFFSET, c);
     }
 
-    /** Return a page to the (in-memory) freelist; it is persisted to the header on {@link #close()}. */
+    /**
+     * Return a page to the freelist and write the freelist header through to disk.
+     * Callers must only free a page after unlinking every live reference to it;
+     * the persisted trunk structure is written before the header fields that point to it.
+     */
     public synchronized void freePage(int pageNo) {
         if (pageNo > 1 && pageNo <= pageCount) {
             freePages.add(pageNo);
+            persistFreelist();
         }
     }
 
@@ -257,12 +266,12 @@ public class Database implements AutoCloseable {
             }
             trunk = next;
         }
-        // The in-memory set is authoritative for this session; header fields are rewritten on close.
-        memoryMap.putInt(FIRST_FREELIST_TRUNK_OFFSET, 0);
-        memoryMap.putInt(FREELIST_COUNT_OFFSET, 0);
+        // Leave the on-disk header fields as loaded: they already describe this set.
+        // Every later allocation/release rewrites them via persistFreelist() (write-through),
+        // so the file on disk never waits for close() to learn about freelist changes.
     }
 
-    private void persistFreelist() {
+    private synchronized void persistFreelist() {
         if (freePages.isEmpty()) {
             memoryMap.putInt(FIRST_FREELIST_TRUNK_OFFSET, 0);
             memoryMap.putInt(FREELIST_COUNT_OFFSET, 0);
