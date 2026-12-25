@@ -4,6 +4,8 @@
 Run from the repository root after building the jar:
     mvn -o -DskipTests package
     python3 bench/recovery_evidence.py
+When SQLITE3_BIN is unset the script builds a dbpage-enabled sqlite3 3.45.1
+via bench/build_sqlite3_recover.sh (cached under /tmp/aerosql-sqlite3-build).
 
 The base database is built deterministically by Python's sqlite3 module
 (3 tables, one index, one overflow BLOB row, 11,001 rows total).
@@ -26,6 +28,20 @@ ROOT = Path(__file__).resolve().parent.parent
 # Point SQLITE3_BIN at a custom build (e.g. with SQLITE_ENABLE_DBPAGE_VTAB) to
 # enable the `sqlite3 .recover` comparison on systems whose stock build lacks it.
 SQLITE3_BIN = os.environ.get("SQLITE3_BIN", "sqlite3")
+
+
+def resolve_sqlite3_bin():
+    """When SQLITE3_BIN is unset, build (or reuse) the dbpage-enabled sqlite3
+    via bench/build_sqlite3_recover.sh and return its path."""
+    global SQLITE3_BIN
+    if "SQLITE3_BIN" in os.environ:
+        return SQLITE3_BIN
+    builder = ROOT / "bench" / "build_sqlite3_recover.sh"
+    rc, out, err = run(["bash", str(builder)], timeout=600)
+    if rc != 0:
+        sys.exit(f"failed to build sqlite3 via {builder}: {err.strip()[:300]}")
+    SQLITE3_BIN = out.strip().splitlines()[-1].strip()
+    return SQLITE3_BIN
 
 
 def java_bin():
@@ -225,6 +241,7 @@ def fmt_counts(result):
 
 
 def main():
+    resolve_sqlite3_bin()
     if not JAR.exists():
         sys.exit(f"jar not found at {JAR}; run: mvn -o -DskipTests package")
     cli_rc, cli_ver, _ = run([SQLITE3_BIN, "--version"])
