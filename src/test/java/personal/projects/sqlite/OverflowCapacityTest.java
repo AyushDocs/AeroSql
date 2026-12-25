@@ -8,6 +8,10 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.Map;
+import java.util.Random;
 
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
@@ -169,5 +173,86 @@ class OverflowCapacityTest {
         }
         assertIntegrityOk(db);
         assertEquals("small", sqlite3(db, "SELECT v FROM t WHERE id=1;"));
+    }
+
+    @Test
+    void randomizedLargeRecordsSplitLeafAndRemainIntact() throws Exception {
+        requireSqlite3();
+        final long seed = 20261225L;
+        final int rowCount = 3000;
+        final int maxTextLen = 4055; // 2-col (id INTEGER, v TEXT): record payload = N+6 <= 4061 for ids>=128 (table-leaf max local 4061 on 4096-byte page)
+        Random rnd = new Random(seed);
+        Map<Integer, String> expected = new HashMap<>();
+        List<Integer> ids = new ArrayList<>();
+        for (int i = 1; i <= rowCount; i++) ids.add(i);
+        // Shuffle insertion order (deterministic from seed).
+        for (int i = ids.size() - 1; i > 0; i--) {
+            int j = rnd.nextInt(i + 1);
+            int tmp = ids.get(i); ids.set(i, ids.get(j)); ids.set(j, tmp);
+        }
+
+        Path db = dir.resolve("split-stress.db");
+        try (Database database = Database.open(db.toString())) {
+            exec(database, "CREATE TABLE t(id INTEGER, v TEXT)");
+            for (int idx = 0; idx < ids.size(); idx++) {
+                int id = ids.get(idx);
+                int len = 1 + rnd.nextInt(maxTextLen);
+                String v = randomAscii(rnd, len);
+                expected.put(id, v);
+                exec(database, "INSERT INTO t VALUES (" + id + ", '" + v + "')");
+            }
+        }
+
+        assertIntegrityOk(db);
+        assertEquals(String.valueOf(rowCount), sqlite3(db, "SELECT count(*) FROM t;"));
+
+        // Compare every row via AeroSQL read path (BTreeReader, full scan).
+        try (Database database = Database.open(db.toString())) {
+            personal.projects.sqlite.entities.BTreeReader reader =
+                    new personal.projects.sqlite.entities.BTreeReader(database.memoryMap(), database.pageSize());
+            int root = -1;
+            for (personal.projects.sqlite.entities.BTreeReader.Row row : reader.readTable(1)) {
+                if (row.columns().size() >= 4 && "t".equals(row.columns().get(2))) {
+                    root = ((Number) row.columns().get(3)).intValue();
+                }
+            }
+            assertTrue(root > 0, "table t not found");
+            Map<Integer, String> actual = new HashMap<>();
+            for (personal.projects.sqlite.entities.BTreeReader.Row row : reader.readTable(root)) {
+                int id = ((Number) row.columns().get(0)).intValue();
+                String v = (String) row.columns().get(1);
+                actual.put(id, v);
+            }
+            assertEquals(expected.size(), actual.size());
+            for (Map.Entry<Integer, String> e : expected.entrySet()) {
+                assertEquals(e.getValue(), actual.get(e.getKey()), "AeroSQL mismatch for id=" + e.getKey());
+            }
+        }
+
+        // Compare every row via sqlite3.
+        String dump = sqlite3(db, "SELECT id || char(31) || length(v) || char(31) || v FROM t ORDER BY id;");
+        String[] lines = dump.split("\\n");
+        assertEquals(rowCount, lines.length);
+        for (String line : lines) {
+            int p1 = line.indexOf('\u001f');
+            int p2 = line.indexOf('\u001f', p1 + 1);
+            int id = Integer.parseInt(line.substring(0, p1));
+            int len = Integer.parseInt(line.substring(p1 + 1, p2));
+            String v = line.substring(p2 + 1);
+            String exp = expected.get(id);
+            assertNotNull(exp, "unexpected id " + id);
+            assertEquals(exp.length(), len, "length mismatch id=" + id);
+            assertEquals(exp, v, "value mismatch id=" + id);
+        }
+    }
+
+    private static String randomAscii(Random rnd, int len) {
+        // Use letters/digits only so values are safe as SQL string literals.
+        final String alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+        StringBuilder sb = new StringBuilder(len);
+        for (int i = 0; i < len; i++) {
+            sb.append(alphabet.charAt(rnd.nextInt(alphabet.length())));
+        }
+        return sb.toString();
     }
 }
