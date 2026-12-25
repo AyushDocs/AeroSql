@@ -37,6 +37,7 @@ final class IndexBTree {
         List<Object> fullKey = new ArrayList<>(keyValues);
         fullKey.add(rowId);
         byte[] newRecord = RecordCodec.encodeRecord(fullKey);
+        ensureIndexPayloadFits(newRecord);
 
         List<byte[]> records = new ArrayList<>();
         collectIndexRecords(rootPage, records);
@@ -61,7 +62,9 @@ final class IndexBTree {
                 fullKey.add(idx >= 0 && idx < row.columns().size() ? row.columns().get(idx) : null);
             }
             fullKey.add(row.rowId());
-            records.add(RecordCodec.encodeRecord(fullKey));
+            byte[] record = RecordCodec.encodeRecord(fullKey);
+            ensureIndexPayloadFits(record);
+            records.add(record);
         }
         records.sort(RecordCodec::compareRecords);
         rebuildIndex(indexRootPage, records);
@@ -69,6 +72,17 @@ final class IndexBTree {
     }
 
     private record IndexEntry(int page, byte[] separator) {}
+
+    private void ensureIndexPayloadFits(byte[] payload) {
+        int usable = pages.pageSize() - (pages.buf().get(20) & 0xFF);
+        int maxLocal = ((usable - 12) * 64 / 255) - 23;
+        if (payload.length > maxLocal) {
+            throw new IllegalArgumentException(
+                    "Index record payload is too large for this database page size (" + payload.length
+                            + " bytes > " + maxLocal + " bytes max local for an index page; "
+                            + "overflow pages are not supported)");
+        }
+    }
 
     private static int indexOfColumn(List<String> columns, String name) {
         for (int i = 0; i < columns.size(); i++) {

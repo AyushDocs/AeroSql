@@ -34,6 +34,7 @@ final class TableBTree {
 
     void insertRowWithId(int rootPage, long rowId, List<Object> values) {
         byte[] payload = RecordCodec.encodeRecord(values);
+        ensureTableLeafPayloadFits(payload);
         TableSplit split = insertTable(rootPage, rowId, payload);
         if (split != null) {
             splitRootAsInterior(rootPage, split);
@@ -76,6 +77,7 @@ final class TableBTree {
         }
 
         byte[] newPayload = RecordCodec.encodeRecord(newValues);
+        ensureTableLeafPayloadFits(newPayload);
         List<TableLeafCell> rewritten = new ArrayList<>(cells);
         rewritten.set(idx, new TableLeafCell(rowId, newPayload));
         if (fitsRewrittenLeaf(leaf, rewritten)) {
@@ -136,13 +138,29 @@ final class TableBTree {
         cells.sort(Comparator.comparingLong(TableLeafCell::rowId));
 
         int mid = cells.size() / 2;
+        while (mid > 1 && !cellsFitInLeafPage(pageNo, cells.subList(0, mid))) mid--;
+        while (mid < cells.size() - 1 && !cellsFitInLeafPage(pageNo, cells.subList(mid, cells.size()))) mid++;
+        if (mid <= 0) mid = 1;
+        if (mid >= cells.size()) mid = cells.size() - 1;
         List<TableLeafCell> left = new ArrayList<>(cells.subList(0, mid));
         List<TableLeafCell> right = new ArrayList<>(cells.subList(mid, cells.size()));
+        if (!cellsFitInLeafPage(pageNo, left) || !cellsFitInLeafPage(pageNo, right)) {
+            throw new IllegalArgumentException(
+                    "Record cannot be stored: table leaf page split would overflow (overflow pages are not supported)");
+        }
 
         rewriteTableLeaf(pageNo, left);
         int newPage = database.allocatePage();
         rewriteTableLeaf(newPage, right);
         return new TableSplit(newPage, right.get(0).rowId());
+    }
+
+    private boolean cellsFitInLeafPage(int pageNo, List<TableLeafCell> cells) {
+        long used = pages.headerLen(PageType.LEAF_TABLE) + 2L * cells.size();
+        for (TableLeafCell cell : cells) {
+            used += tableLeafCellBytes(cell.rowId(), cell.payload()).length;
+        }
+        return used <= pages.pageSize() - pages.btreeHeaderOffset(pageNo);
     }
 
     private TableInteriorUpdate tableInteriorUpdate(int pageNo, int oldChild, TableSplit split) {
@@ -283,6 +301,17 @@ final class TableBTree {
         int p = 4;
         for (byte b : keyVar) cell[p++] = b;
         return cell;
+    }
+
+    private void ensureTableLeafPayloadFits(byte[] payload) {
+        int usable = pages.pageSize() - (pages.buf().get(20) & 0xFF);
+        int maxLocal = usable - 35;
+        if (payload.length > maxLocal) {
+            throw new IllegalArgumentException(
+                    "Record payload is too large for this database page size (" + payload.length
+                            + " bytes > " + maxLocal + " bytes max local for a table leaf page; "
+                            + "overflow pages are not supported)");
+        }
     }
 
     private boolean fitsCell(int pageNo, int headerLen, int cellSize) {
