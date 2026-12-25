@@ -11,13 +11,24 @@ import java.util.Set;
  */
 public class BTreeWriter {
 
+    private final Database database;
+    private final PageAccess pages;
     private final TableBTree tables;
     private final IndexBTree indexes;
 
     public BTreeWriter(Database database) {
-        PageAccess pages = new PageAccess(database);
+        this.database = database;
+        this.pages = new PageAccess(database);
         this.tables = new TableBTree(database, pages);
         this.indexes = new IndexBTree(database, pages);
+    }
+
+    /** Maximum record payload supported by this writer, in bytes. */
+    public static final int MAX_PAYLOAD_BYTES = PageAccess.MAX_PAYLOAD_BYTES;
+
+    /** Reject payloads above {@link #MAX_PAYLOAD_BYTES} before any mutation takes place. */
+    public void checkPayloadLimit(byte[] payload) {
+        pages.checkPayloadLimit(payload);
     }
 
     public int createTableRoot() {
@@ -55,7 +66,15 @@ public class BTreeWriter {
     }
 
     public synchronized void freeTree(int rootPage) {
-        tables.freeTree(rootPage);
+        // Release overflow chains of every cell in the tree, then the b-tree pages themselves.
+        for (int head : pages.collectOverflowHeads(rootPage)) {
+            pages.freeOverflowChain(head);
+        }
+        BTreeReader reader = new BTreeReader(database.memoryMap(), database.pageSize());
+        for (int page : reader.allPageNumbers(rootPage)) {
+            database.freePage(page);
+        }
+        database.bumpChangeCounter();
     }
 
     public synchronized void rebuildIndexFromRows(int indexRootPage, List<BTreeReader.Row> rows,

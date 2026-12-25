@@ -80,7 +80,7 @@ class OverflowCapacityTest {
         requireSqlite3();
         // 4096-byte pages, reserved=0 => table-leaf max local payload = 4061 bytes.
         // For a single TEXT column record, payload = 1 (header size) + 2 (serial type varint) + N (text bytes) = N+3.
-        // So N=4058 => payload 4061 (at limit), N=4059 => payload 4062 (over limit).
+        // So N=4058 => payload 4061 (at limit, all local), N=4059 => payload 4062 (one byte over: overflow chain).
         Path db = dir.resolve("table-boundary.db");
         try (Database database = Database.open(db.toString())) {
             exec(database, "CREATE TABLE t(v TEXT)");
@@ -89,25 +89,18 @@ class OverflowCapacityTest {
             exec(database, "INSERT INTO t VALUES ('" + "a".repeat(4000) + "')");
             exec(database, "INSERT INTO t VALUES ('" + "b".repeat(4050) + "')");
             exec(database, "INSERT INTO t VALUES ('" + "c".repeat(4058) + "')"); // exactly at max local payload
+            exec(database, "INSERT INTO t VALUES ('" + "d".repeat(4059) + "')"); // one byte over (overflow)
 
-            String before = execOutput(database, "SELECT v FROM t");
-            assertTrue(before.contains("ok"));
-            assertTrue(before.contains("a".repeat(4000)));
-            assertTrue(before.contains("b".repeat(4050)));
-            assertTrue(before.contains("c".repeat(4058)));
-
-            Exception err = assertThrows(Exception.class,
-                    () -> exec(database, "INSERT INTO t VALUES ('" + "d".repeat(4059) + "')")); // one byte over
-            assertTrue(err.getMessage().contains("too large"), err.getMessage());
-            assertTrue(err.getMessage().contains("overflow pages are not supported"), err.getMessage());
-
-            // DB unchanged after failed statement.
-            String after = execOutput(database, "SELECT v FROM t");
-            assertEquals(before, after);
+            String out = execOutput(database, "SELECT v FROM t");
+            assertTrue(out.contains("ok"));
+            assertTrue(out.contains("a".repeat(4000)));
+            assertTrue(out.contains("b".repeat(4050)));
+            assertTrue(out.contains("c".repeat(4058)));
+            assertTrue(out.contains("d".repeat(4059)));
         }
         assertIntegrityOk(db);
-        assertEquals("4", sqlite3(db, "SELECT count(*) FROM t;"));
-        assertEquals("4058", sqlite3(db, "SELECT max(length(v)) FROM t;"));
+        assertEquals("5", sqlite3(db, "SELECT count(*) FROM t;"));
+        assertEquals("4059", sqlite3(db, "SELECT max(length(v)) FROM t;"));
     }
 
     @Test
@@ -117,18 +110,20 @@ class OverflowCapacityTest {
         try (Database database = Database.open(db.toString())) {
             exec(database, "CREATE TABLE t(v TEXT)");
             exec(database, "INSERT INTO t VALUES ('before')");
-            assertThrows(Exception.class, () -> exec(database, "INSERT INTO t VALUES ('" + "x".repeat(5000) + "')"));
+            exec(database, "INSERT INTO t VALUES ('" + "x".repeat(5000) + "')");
             exec(database, "INSERT INTO t VALUES ('after')");
         }
         assertIntegrityOk(db);
-        assertEquals("before|after", sqlite3(db, "SELECT group_concat(v,'|') FROM (SELECT v FROM t ORDER BY rowid);"));
+        assertEquals("5000", sqlite3(db, "SELECT length(v) FROM t WHERE rowid=2;"));
+        assertEquals("before", sqlite3(db, "SELECT v FROM t WHERE rowid=1;"));
+        assertEquals("after", sqlite3(db, "SELECT v FROM t WHERE rowid=3;"));
     }
 
     @Test
     void indexRecordAtAndOverMaxLocalPayload() throws Exception {
         requireSqlite3();
         // 4096-byte pages, reserved=0 => index max local payload = ((4096-12)*64/255)-23 = 1002 bytes.
-        // For a single TEXT column index key record (text + rowid), N=997 => payload 1002, N=998 => 1003.
+        // For a single TEXT column index key record (text + rowid), N=997 => payload 1002, N=998 => 1003 (overflow).
         Path db = dir.resolve("index-boundary.db");
         try (Database database = Database.open(db.toString())) {
             exec(database, "CREATE TABLE t(id INTEGER, v TEXT)");
@@ -137,25 +132,22 @@ class OverflowCapacityTest {
 
             exec(database, "INSERT INTO t VALUES (2, '" + "a".repeat(990) + "')");
             exec(database, "INSERT INTO t VALUES (3, '" + "b".repeat(997) + "')"); // exactly at index max local
-
-            Exception err = assertThrows(Exception.class,
-                    () -> exec(database, "INSERT INTO t VALUES (4, '" + "c".repeat(998) + "')")); // one byte over
-            assertTrue(err.getMessage().contains("too large"), err.getMessage());
-            assertTrue(err.getMessage().contains("overflow pages are not supported"), err.getMessage());
+            exec(database, "INSERT INTO t VALUES (4, '" + "c".repeat(998) + "')"); // one byte over (overflow)
 
             String out = execOutput(database, "SELECT id FROM t ORDER BY id");
             assertTrue(out.contains("1"));
             assertTrue(out.contains("2"));
             assertTrue(out.contains("3"));
-            assertFalse(out.contains("4"));
+            assertTrue(out.contains("4"));
         }
         assertIntegrityOk(db);
-        assertEquals("3", sqlite3(db, "SELECT count(*) FROM t;"));
+        assertEquals("4", sqlite3(db, "SELECT count(*) FROM t;"));
         assertEquals("ok", sqlite3(db, "SELECT v FROM t WHERE id=1;"));
+        assertEquals("998", sqlite3(db, "SELECT length(v) FROM t WHERE id=4;"));
     }
 
     @Test
-    void updateRejectsOversizedRecordAndKeepsFileValid() throws Exception {
+    void updateOversizedRecordKeepsFileValid() throws Exception {
         requireSqlite3();
         Path db = dir.resolve("update-boundary.db");
         try (Database database = Database.open(db.toString())) {
@@ -163,16 +155,15 @@ class OverflowCapacityTest {
             exec(database, "INSERT INTO t VALUES (1, 'small')");
             exec(database, "INSERT INTO t VALUES (2, '" + "b".repeat(4056) + "')"); // at limit for 2-column record (payload 4061)
 
-            Exception err = assertThrows(Exception.class,
-                    () -> exec(database, "UPDATE t SET v = '" + "x".repeat(4057) + "' WHERE id = 1"));
-            assertTrue(err.getMessage().contains("too large"), err.getMessage());
+            exec(database, "UPDATE t SET v = '" + "x".repeat(4057) + "' WHERE id = 1"); // one byte over (overflow)
 
             String out = execOutput(database, "SELECT id, v FROM t");
-            assertTrue(out.contains("small"), out); // unchanged
+            assertTrue(out.contains("x".repeat(4057)), out); // updated via overflow chain
             assertTrue(out.contains("b".repeat(4056)), out);
         }
         assertIntegrityOk(db);
-        assertEquals("small", sqlite3(db, "SELECT v FROM t WHERE id=1;"));
+        assertEquals("4057", sqlite3(db, "SELECT length(v) FROM t WHERE id=1;"));
+        assertEquals("4056", sqlite3(db, "SELECT length(v) FROM t WHERE id=2;"));
     }
 
     @Test

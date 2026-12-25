@@ -87,6 +87,21 @@ public class InsertCommand implements Command {
             }
 
             long rowId = writer.nextRowId(rootPage);
+            // Validate payload limits before mutating any index, so a rejected row leaves no index entry behind.
+            writer.checkPayloadLimit(writer.encodeRecord(orderedValues));
+            for (TableSchema.Index index : indexes) {
+                java.util.List<Object> probeKey = new java.util.ArrayList<>();
+                for (String col : index.columns()) {
+                    int idx = ExprEvaluator.indexOfColumn(tableColumns, col);
+                    if (idx < 0 || idx >= orderedValues.size()) {
+                        return CommandResult.failure("Cannot maintain index " + index.name()
+                                + ": column '" + col + "' missing from INSERT.");
+                    }
+                    probeKey.add(orderedValues.get(idx));
+                }
+                probeKey.add(rowId);
+                writer.checkPayloadLimit(writer.encodeRecord(probeKey));
+            }
             for (TableSchema.Index index : indexes) {
                 List<Object> keyValues = new ArrayList<>();
                 for (String col : index.columns()) {

@@ -70,6 +70,22 @@ public class UpdateCommand implements Command {
             return CommandResult.failure(violation);
         }
 
+        // Validate payload limits for every changed row before mutating anything.
+        for (BTreeReader.Row row : changedRows) {
+            context.writer().checkPayloadLimit(context.writer().encodeRecord(row.columns()));
+            for (TableSchema.Index index : schema.indexes()) {
+                java.util.List<Object> key = new java.util.ArrayList<>();
+                for (String col : index.columns()) {
+                    int idx = ExprEvaluator.indexOfColumn(tableColumns, col);
+                    Object value = "rowid".equalsIgnoreCase(col) ? Long.valueOf(row.rowId())
+                            : idx >= 0 && idx < row.columns().size() ? row.columns().get(idx) : null;
+                    key.add(value);
+                }
+                key.add(row.rowId());
+                context.writer().checkPayloadLimit(context.writer().encodeRecord(key));
+            }
+        }
+
         for (BTreeReader.Row row : changedRows) {
             context.writer().replaceRow(schema.rootPage(), row.rowId(), row.columns());
         }

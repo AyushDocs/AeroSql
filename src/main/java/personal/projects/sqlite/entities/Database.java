@@ -26,6 +26,7 @@ public class Database implements AutoCloseable {
     private static final int FILE_CHANGE_COUNTER_OFFSET = 24;
     private static final int PAGE_COUNT_OFFSET = 28;
     private static final int FIRST_FREELIST_TRUNK_OFFSET = 32;
+    private static final int FREELIST_COUNT_OFFSET = 36;
     private static final int SCHEMA_COOKIE_OFFSET = 40;
     private static final int SCHEMA_FORMAT_OFFSET = 44;
     private static final int TEXT_ENCODING_OFFSET = 56;
@@ -103,6 +104,13 @@ public class Database implements AutoCloseable {
         }
 
         Database db = new Database(memoryMap, pageSize, 0, channel, path);
+        // Page count must be known before loading the freelist; read it from the header bytes.
+        {
+            byte[] hb = new byte[100];
+            memoryMap.get(0, hb);
+            db.pageCount = (int) ((HeaderValue.NumericValue) DatabaseHeaderParser.parse(hb).get("pageCount")).value();
+        }
+        db.loadFreelistFromDisk();
 
         byte[] headerBytes = new byte[100];
         memoryMap.get(0, headerBytes);
@@ -209,12 +217,94 @@ public class Database implements AutoCloseable {
     }
 
     public void bumpChangeCounter() {
-        int c = memoryMap.getInt(FILE_CHANGE_COUNTER_OFFSET);
-        memoryMap.putInt(FILE_CHANGE_COUNTER_OFFSET, c + 1);
+        int c = memoryMap.getInt(FILE_CHANGE_COUNTER_OFFSET) + 1;
+        memoryMap.putInt(FILE_CHANGE_COUNTER_OFFSET, c);
+        memoryMap.putInt(VERSION_VALID_FOR_OFFSET, c);
+    }
+
+    /** Return a page to the (in-memory) freelist; it is persisted to the header on {@link #close()}. */
+    public synchronized void freePage(int pageNo) {
+        if (pageNo > 1 && pageNo <= pageCount) {
+            freePages.add(pageNo);
+        }
+    }
+
+    private int usableSize() {
+        return pageSize - (memoryMap.get(20) & 0xFF);
+    }
+
+    private void loadFreelistFromDisk() {
+        int trunk = memoryMap.getInt(FIRST_FREELIST_TRUNK_OFFSET);
+        java.util.Set<Integer> seen = new java.util.HashSet<>();
+        int guard = 0;
+        while (trunk != 0 && guard++ <= Math.max(pageCount, 1)) {
+            if (trunk < 2 || trunk > pageCount || !seen.add(trunk)) {
+                break;
+            }
+            freePages.add(trunk);
+            long base = (long) (trunk - 1) * pageSize;
+            int next = memoryMap.getInt((int) base);
+            int leafCount = memoryMap.getInt((int) base + 4);
+            int maxLeaves = Math.max(0, usableSize() / 4 - 2);
+            if (leafCount < 0 || leafCount > maxLeaves) {
+                break;
+            }
+            for (int i = 0; i < leafCount; i++) {
+                int leaf = memoryMap.getInt((int) base + 8 + i * 4);
+                if (leaf >= 2 && leaf <= pageCount && seen.add(leaf)) {
+                    freePages.add(leaf);
+                }
+            }
+            trunk = next;
+        }
+        // The in-memory set is authoritative for this session; header fields are rewritten on close.
+        memoryMap.putInt(FIRST_FREELIST_TRUNK_OFFSET, 0);
+        memoryMap.putInt(FREELIST_COUNT_OFFSET, 0);
+    }
+
+    private void persistFreelist() {
+        if (freePages.isEmpty()) {
+            memoryMap.putInt(FIRST_FREELIST_TRUNK_OFFSET, 0);
+            memoryMap.putInt(FREELIST_COUNT_OFFSET, 0);
+            syncHeaderCounters();
+            return;
+        }
+        java.util.List<Integer> free = new java.util.ArrayList<>(freePages);
+        java.util.Collections.sort(free);
+        int leavesPerTrunk = Math.max(0, usableSize() / 4 - 2);
+        int firstTrunk = -1;
+        int i = 0;
+        while (i < free.size()) {
+            int trunk = free.get(i++);
+            if (firstTrunk < 0) {
+                firstTrunk = trunk;
+            }
+            int leafCount = Math.min(leavesPerTrunk, free.size() - i);
+            int nextTrunk = (i + leafCount < free.size()) ? free.get(i + leafCount) : 0;
+            long base = (long) (trunk - 1) * pageSize;
+            for (int b = 0; b < pageSize; b++) {
+                memoryMap.put((int) (base + b), (byte) 0);
+            }
+            memoryMap.putInt((int) base, nextTrunk);
+            memoryMap.putInt((int) base + 4, leafCount);
+            for (int k = 0; k < leafCount; k++) {
+                memoryMap.putInt((int) base + 8 + k * 4, free.get(i + k));
+            }
+            i += leafCount;
+        }
+        memoryMap.putInt(FIRST_FREELIST_TRUNK_OFFSET, firstTrunk);
+        memoryMap.putInt(FREELIST_COUNT_OFFSET, free.size());
+        syncHeaderCounters();
+    }
+
+    private void syncHeaderCounters() {
+        memoryMap.putInt(PAGE_COUNT_OFFSET, pageCount);
+        memoryMap.putInt(VERSION_VALID_FOR_OFFSET, memoryMap.getInt(FILE_CHANGE_COUNTER_OFFSET));
     }
 
     @Override
     public void close() throws IOException {
+        persistFreelist();
         memoryMap.force();
         channel.truncate((long) pageCount * pageSize);
         channel.close();
