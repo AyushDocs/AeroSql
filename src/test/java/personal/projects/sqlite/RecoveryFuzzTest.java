@@ -412,4 +412,19 @@ class RecoveryFuzzTest {
     void regressionOuterCatchSeed777001_case103() throws Exception {
         regressionCase(777001L, 103);
     }
+
+    @Test
+    void regressionReaderRowShapeMismatch_seed314159265_case268() throws Exception {
+        regressionCase(314159265L, 268);
+    }
+
+    @Test
+    void regressionReaderRowShapeMismatch_seed271828182_case152() throws Exception {
+        regressionCase(271828182L, 152);
+    }
+
+    @Test
+    void regressionSalvageTblNameMismatch_seed271828182_case466() throws Exception {
+        regressionCase(271828182L, 466);
+    }
 }

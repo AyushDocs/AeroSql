@@ -107,7 +107,13 @@ public class SelectCommand implements Command {
 
         ConsoleTable table = new ConsoleTable(headers);
         for (BTreeReader.Row row : window) {
-            table.addRow(projectKey(row, columnIndexes, allColumns));
+            List<Object> projected = projectKey(row, columnIndexes, allColumns);
+            if (projected.size() != headers.size()) {
+                throw new personal.projects.sqlite.exceptions.DatabaseCorruptionException(-1,
+                        "row column count (" + projected.size() + ") does not match schema column count ("
+                                + headers.size() + ")");
+            }
+            table.addRow(projected);
         }
 
         if (window.isEmpty()) {

@@ -1494,8 +1494,10 @@ public class DatabaseRecovery {
                 int newRoot;
                 try {
                     newRoot = writer.createTableRoot();
+                    // tbl_name must equal name for table entries; corrupted tbl_name
+                    // makes sqlite3 reject the schema even when SQL is valid.
                     writer.insertRowWithId(1, entry.rowId(),
-                            List.of("table", entry.name(), entry.tblName(), (long) newRoot, rebuiltSql));
+                            List.of("table", entry.name(), entry.name(), (long) newRoot, rebuiltSql));
                 } catch (RuntimeException e) {
                     warnings.add("could not recreate table " + entry.name() + ": " + e.getMessage());
                     stats.add(new TableStat(entry.name(), 0, skipped + salvaged.size(), skippedPages));
