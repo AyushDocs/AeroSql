@@ -26,11 +26,11 @@ This is a learning project, not a production database.
 | SQL | Subset only (no `JOIN`, `GROUP BY`, aggregates, subqueries, `ALTER`, views, triggers) |
 | Transactions | No transaction SQL / rollback journal / WAL |
 | Concurrency | Single-process oriented; write path is synchronized in-process, no multi-process file locking |
-| Crash safety | No WAL/rollback journal and no atomicity across multi-page operations: a crash mid-statement can corrupt the tree structure. The freelist header is written through on every page allocation/release (a page is removed from the persisted freelist before live data is written to it), so a crash *between* operations leaves the freelist consistent; mmap writes are not fsynced, so power-loss durability is not guaranteed. Use `--recover` to salvage (its output always passes `integrity_check`; see below) |
+| Crash safety | Guarantee: the freelist header/trunk pages are written through on every page allocation/release, and a page is removed from the persisted freelist *before* live data is written to it — a crash between operations leaves a consistent freelist in the file copy. Non-guarantees: no atomicity across multi-page operations (a crash mid-statement can corrupt tree structure), no power-loss durability (mmap writes are not fsynced; ordering is logical, not physical), no multi-process locking. `--recover` output passed `PRAGMA integrity_check` in all measured cases (see below) |
 | Storage | `MappedByteBuffer`-backed pages; Java `MappedByteBuffer` mappings are limited to 2 GB per mapping |
 | Constraints | Parsed/handled partially; not full SQLite constraint enforcement |
 | Compatibility | Reads/writes SQLite-format files for the supported subset; not a drop-in SQLite replacement |
-| Overflow pages | Supported for tables and indexes (read and write); record payloads are capped at 64 MiB |
+| Overflow pages | Supported for tables and indexes (read and write); record payloads are capped at 64 MiB. Recovery policy: a row whose overflow chain is unreadable (broken/cyclic/out-of-range) is **dropped and counted** as skipped in the `--recover` report; normal reads of such a row fail with `DatabaseCorruptionException` naming the page and reason |
 | Page sizes | Writes 4096-byte pages only; reads 512–65536-byte pages |
 | Auto-vacuum | Files using auto-vacuum/incremental-vacuum (pointer-map pages) are rejected as unsupported |
 
@@ -153,7 +153,7 @@ Recovery attempts to:
 - validate the repaired file structurally (every b-tree/overflow/freelist page accounted for); if validation fails, salvage surviving rows table by table — skipping unreadable pages, subtrees and overflow chains — into a freshly built database, rebuild indexes from the salvaged rows, and report per-table rows recovered/skipped and pages skipped;
 - report recovered page/table/index/row counts and warnings.
 
-The output file always passes `PRAGMA integrity_check` in the standard `sqlite3` CLI: when neither the fast path nor salvage can validate, an empty (valid) database is written and a warning is reported instead of a corrupt file.
+The output file passes `PRAGMA integrity_check` in the standard `sqlite3` CLI in every measured case below: when neither the fast path nor salvage can validate, an empty (valid) database is written and a warning is reported instead of a corrupt file. Seeded fuzz evidence (500 random corruptions per seed — byte flips, zeroed ranges, truncations, header damage — on a database with overflow chains and an index; recovery must finish within 10s, never throw unchecked, keep the input byte-identical, and produce output passing `integrity_check`): seeds `987654321`, `20261225`, `424242`, `777001` each completed 500/500 cases with **0 failures** (fully recovered / partial / empty-valid per seed: 302/187/11, 299/197/4, 302/185/13, 297/188/15 — "fully" = all 1,103 original rows recovered, "partial" = some rows, "empty-valid" = valid empty database). The same 4×500 corrupted files through the normal reader either succeed or fail with `DatabaseCorruptionException` (page + reason) / a failed command result — never an unchecked exception, hang or crash. The fuzz suite is `RecoveryFuzzTest` (50 cases by default, `FUZZ_CASES=500` for full runs; scheduled weekly in `.github/workflows/fuzz.yml`).
 
 Example report shape (actual values depend on the input):
 
@@ -169,12 +169,12 @@ Measured results on a fixed corruption set (3 tables, 1 index, 11,001 rows inclu
 | Damage | AeroSQL rows recovered (contents matched) | AeroSQL `integrity_check` | `sqlite3 .recover` rows (matched) | sqlite3 `integrity_check` |
 |---|---|---|---|---|
 | Magic overwritten; page size zeroed; page size invalid; header fully zeroed | 11,001 / 11,001 | `ok` | 11,001 / 11,001 | `ok` |
-| `sqlite_master` b-tree header byte zeroed | 11,001 / 11,001 | `ok` | 0 tables | `ok` (empty) |
+| `sqlite_master` b-tree header byte zeroed | 11,001 / 11,001 | `ok` | 0 named; 15,001 in `lost_and_found` (11,001 matched) | `ok` (empty) |
 | File truncated at 25% of pages | 2,021 (alpha only) | `ok` | 2,021 (alpha only) | `ok` |
 | File truncated at 50% of pages | 4,364 (alpha only) | `ok` | 4,364 (alpha only) | `ok` |
 | File truncated at 90% of pages | 10,000 (gamma lost) | `ok` | 10,000 (gamma lost) | `ok` |
-| One alpha leaf page damaged (seeded) | 10,997 (5,995 of 5,996 alpha rows matched) | `ok` | 10,997 (same) | `ok` |
-| Overflow chain damaged / first overflow page zeroed | 11,000 (overflow row dropped) | `ok` | 11,001 present, 11,000 matched (overflow row content corrupted) | `ok` |
+| One alpha leaf page damaged (seeded) | 10,997 (5,995 matched, 1 altered, 4 missing in alpha) | `ok` | identical | `ok` |
+| Overflow chain damaged / first overflow page zeroed | 11,000 (overflow row dropped, counted missing) | `ok` | 11,001 present (11,000 matched, overflow row altered) | `ok` |
 
 The sqlite3 comparison used a locally built sqlite3 3.45.1 (official amalgamation, `-DSQLITE_ENABLE_DBPAGE_VTAB -DSQLITE_ENABLE_DBSTAT_VTAB -DSQLITE_THREADSAFE=0`); the stock binary on that machine has no dbpage vtab and its `.recover` fails immediately. Point the script at any sqlite3 build with `SQLITE3_BIN=/path/to/sqlite3 python3 bench/recovery_evidence.py`. In all cases the damaged input file was verified byte-identical (SHA-256) after both recovery attempts.
 
