@@ -233,7 +233,8 @@ class OverflowReadTest {
         sqlite3Exec(db, "PRAGMA auto_vacuum=FULL; CREATE TABLE t(id INTEGER); INSERT INTO t VALUES (1);");
         try (Database database = Database.open(db.toString())) {
             BTreeReader reader = new BTreeReader(database.memoryMap(), database.pageSize());
-            UnsupportedOperationException e = assertThrows(UnsupportedOperationException.class,
+            personal.projects.sqlite.exceptions.DatabaseCorruptionException e =
+                    assertThrows(personal.projects.sqlite.exceptions.DatabaseCorruptionException.class,
                     () -> reader.readTable(1));
             assertTrue(e.getMessage().toLowerCase().contains("auto-vacuum"), e.getMessage());
         }
@@ -265,7 +266,7 @@ class OverflowReadTest {
         try (Database database = Database.open(badPtr.toString())) {
             BTreeReader reader = new BTreeReader(database.memoryMap(), database.pageSize());
             int root = rootPage(database, "t");
-            IllegalStateException e = assertThrows(IllegalStateException.class, () -> reader.readTable(root));
+            personal.projects.sqlite.exceptions.DatabaseCorruptionException e = assertThrows(personal.projects.sqlite.exceptions.DatabaseCorruptionException.class, () -> reader.readTable(root));
             assertTrue(e.getMessage().toLowerCase().contains("overflow") || e.getMessage().toLowerCase().contains("invalid"), e.getMessage());
         }
 
@@ -276,7 +277,7 @@ class OverflowReadTest {
         try (Database database = Database.open(cycle.toString())) {
             BTreeReader reader = new BTreeReader(database.memoryMap(), database.pageSize());
             int root = rootPage(database, "t");
-            IllegalStateException e = assertThrows(IllegalStateException.class, () -> reader.readTable(root));
+            personal.projects.sqlite.exceptions.DatabaseCorruptionException e = assertThrows(personal.projects.sqlite.exceptions.DatabaseCorruptionException.class, () -> reader.readTable(root));
             assertTrue(e.getMessage().toLowerCase().contains("cycle"), e.getMessage());
         }
 
@@ -287,7 +288,7 @@ class OverflowReadTest {
         try (Database database = Database.open(trunc.toString())) {
             BTreeReader reader = new BTreeReader(database.memoryMap(), database.pageSize());
             int root = rootPage(database, "t");
-            IllegalStateException e = assertThrows(IllegalStateException.class, () -> reader.readTable(root));
+            personal.projects.sqlite.exceptions.DatabaseCorruptionException e = assertThrows(personal.projects.sqlite.exceptions.DatabaseCorruptionException.class, () -> reader.readTable(root));
             String msg = e.getMessage().toLowerCase();
             assertTrue(msg.contains("overflow") || msg.contains("ended") || msg.contains("invalid"), e.getMessage());
         }

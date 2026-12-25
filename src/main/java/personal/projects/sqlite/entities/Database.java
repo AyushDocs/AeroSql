@@ -166,17 +166,56 @@ public class Database implements AutoCloseable {
     }
 
     public CommandResult execute(Command command, List<String> parameters) {
-        BTreeReader reader = new BTreeReader(memoryMap, pageSize);
-        BTreeWriter writer = new BTreeWriter(this);
-        return command.execute(new CommandContext(this, reader, writer, parameters, new java.util.HashMap<>()));
+        return executeGuarded(() -> {
+            BTreeReader reader = new BTreeReader(memoryMap, pageSize);
+            BTreeWriter writer = new BTreeWriter(this);
+            return command.execute(new CommandContext(this, reader, writer, parameters, new java.util.HashMap<>()));
+        });
     }
 
     public CommandResult execute(Statement statement) {
-        Command command = CommandRegistry.getInstance().get(statement.commandName())
-                .orElseThrow(() -> new CommandNotFound("Unknown command: " + statement.commandName()));
-        BTreeReader reader = new BTreeReader(memoryMap, pageSize);
-        BTreeWriter writer = new BTreeWriter(this);
-        return command.execute(new CommandContext(this, reader, writer, List.of(), new java.util.HashMap<>()), statement);
+        return executeGuarded(() -> {
+            Command command = CommandRegistry.getInstance().get(statement.commandName())
+                    .orElseThrow(() -> new CommandNotFound("Unknown command: " + statement.commandName()));
+            BTreeReader reader = new BTreeReader(memoryMap, pageSize);
+            BTreeWriter writer = new BTreeWriter(this);
+            return command.execute(new CommandContext(this, reader, writer, List.of(), new java.util.HashMap<>()), statement);
+        });
+    }
+
+    /**
+     * Central error boundary for command execution:
+     * <ul>
+     *   <li>{@link personal.projects.sqlite.exceptions.TableNotFoundException} is a user
+     *       error and becomes a normal failed {@link CommandResult} (with a
+     *       "--recover" hint when the schema itself appears damaged);</li>
+     *   <li>{@link personal.projects.sqlite.exceptions.DatabaseCorruptionException}
+     *       passes through unchanged;</li>
+     *   <li>any other unchecked exception is converted to a
+     *       {@link personal.projects.sqlite.exceptions.DatabaseCorruptionException}
+     *       marked {@code wasConverted()} — central page-access checks should make
+     *       this unreachable, and the fuzz suite asserts it never fires there.</li>
+     * </ul>
+     */
+    private CommandResult executeGuarded(java.util.function.Supplier<CommandResult> body) {
+        try {
+            return body.get();
+        } catch (personal.projects.sqlite.exceptions.DatabaseCorruptionException e) {
+            throw e;
+        } catch (personal.projects.sqlite.exceptions.TableNotFoundException e) {
+            String msg = e.getMessage();
+            if (e.schemaDamaged()) {
+                msg += " (database may be damaged, try --recover)";
+            }
+            return CommandResult.failure(msg);
+        } catch (CommandNotFound e) {
+            throw e;
+        } catch (personal.projects.sqlite.parser.SqlParseException e) {
+            throw e; // user syntax error, not corruption
+        } catch (RuntimeException | StackOverflowError e) {
+            throw new personal.projects.sqlite.exceptions.DatabaseCorruptionException(-1,
+                    "damaged database: " + e.getMessage(), true, e);
+        }
     }
 
     public synchronized int allocatePage() {

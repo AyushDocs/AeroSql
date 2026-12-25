@@ -23,7 +23,7 @@ public record TableSchema(String name, int rootPage, List<String> columns, List<
                 .filter(row -> "table".equals(row.columns().get(0))
                         && tableName.equalsIgnoreCase((String) row.columns().get(1)))
                 .findFirst()
-                .orElseThrow(() -> new TableNotFoundException(tableName));
+                .orElseThrow(() -> new TableNotFoundException(tableName, schemaRows.isEmpty()));
         int rootPage = (int) (long) entry.columns().get(3);
         List<String> columns = parseTableColumns((String) entry.columns().get(4));
         return new TableSchema(tableName, rootPage, columns, resolveIndexes(schemaRows, tableName));
@@ -52,16 +52,18 @@ public record TableSchema(String name, int rootPage, List<String> columns, List<
             if (!"index".equals(row.columns().get(0))) continue;
             if (!tableName.equalsIgnoreCase((String) row.columns().get(2))) continue;
             Matcher m = INDEX_SQL.matcher((String) row.columns().get(4));
+            int indexRoot = (int) (long) row.columns().get(3);
             if (!m.find()) {
-                throw new IllegalStateException("Cannot parse CREATE INDEX statement: " + row.columns().get(4));
+                throw new personal.projects.sqlite.exceptions.DatabaseCorruptionException(indexRoot,
+                        "unparseable CREATE INDEX schema SQL: " + row.columns().get(4));
             }
             boolean unique = m.group(1) != null;
             List<String> indexColumns = new ArrayList<>();
             for (String part : m.group(2).split(",")) {
                 String col = part.trim();
                 if (!col.matches("\\w+")) {
-                    throw new IllegalStateException("Index " + row.columns().get(1)
-                            + " uses an expression; unsupported.");
+                    throw new personal.projects.sqlite.exceptions.DatabaseCorruptionException(indexRoot,
+                            "index " + row.columns().get(1) + " uses an expression; unsupported");
                 }
                 indexColumns.add(col);
             }

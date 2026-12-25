@@ -309,7 +309,8 @@ class CompatibilityTest {
         String hashBefore = sha256(db);
 
         try (Database database = Database.open(db.toString())) {
-            UnsupportedOperationException e = assertThrows(UnsupportedOperationException.class,
+            personal.projects.sqlite.exceptions.DatabaseCorruptionException e =
+                    assertThrows(personal.projects.sqlite.exceptions.DatabaseCorruptionException.class,
                     () -> exec(database, "INSERT INTO t VALUES (2, 'two')"));
             assertTrue(e.getMessage().toLowerCase().contains("auto-vacuum"), e.getMessage());
         }

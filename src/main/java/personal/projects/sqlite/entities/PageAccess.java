@@ -4,6 +4,7 @@ import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.List;
 
+import personal.projects.sqlite.exceptions.DatabaseCorruptionException;
 import personal.projects.sqlite.utils.SegmentReader;
 
 /** Low-level page addressing shared by the table and index B-tree writers. */
@@ -25,21 +26,29 @@ final class PageAccess {
         return pageSize;
     }
 
+    int checkedPageBase(int pageNo) {
+        long start = pageStart(pageNo);
+        if (pageNo < 1 || start < 0 || start + pageSize > buf().capacity()) {
+            throw new DatabaseCorruptionException(pageNo, "page number out of range");
+        }
+        return (int) start;
+    }
+
     PageType pageType(int pageNo) {
-        return PageType.fromByte(buf().get((int) (pageStart(pageNo) + btreeHeaderOffset(pageNo))));
+        return PageType.fromByte(buf().get(checkedPageBase(pageNo) + btreeHeaderOffset(pageNo)));
     }
 
     int numCells(int pageNo) {
-        return buf().getShort((int) (pageStart(pageNo) + btreeHeaderOffset(pageNo) + 3)) & 0xFFFF;
+        return buf().getShort(checkedPageBase(pageNo) + btreeHeaderOffset(pageNo) + 3) & 0xFFFF;
     }
 
     int contentStart(int pageNo) {
-        int cs = buf().getShort((int) (pageStart(pageNo) + btreeHeaderOffset(pageNo) + 5)) & 0xFFFF;
+        int cs = buf().getShort(checkedPageBase(pageNo) + btreeHeaderOffset(pageNo) + 5) & 0xFFFF;
         return cs == 0 ? 65536 : cs;
     }
 
     int rightMostChild(int pageNo) {
-        return buf().getInt((int) (pageStart(pageNo) + btreeHeaderOffset(pageNo) + 8));
+        return buf().getInt(checkedPageBase(pageNo) + btreeHeaderOffset(pageNo) + 8);
     }
 
     int btreeHeaderOffset(int pageNo) {
@@ -56,6 +65,9 @@ final class PageAccess {
 
     ByteBuffer pageSlice(int pageNo) {
         long start = pageStart(pageNo);
+        if (pageNo < 1 || start < 0 || start + pageSize > buf().capacity()) {
+            throw new DatabaseCorruptionException(pageNo, "page number out of range");
+        }
         return buf().duplicate().order(java.nio.ByteOrder.BIG_ENDIAN)
                 .position((int) start).limit((int) (start + pageSize)).slice();
     }
@@ -120,8 +132,8 @@ final class PageAccess {
     /** Read a full payload (reassembling any overflow chain) from a cursor positioned at the payload. */
     PayloadRead readPayload(SegmentReader reader, long payloadSize, boolean index, int pageNo, String context) {
         if (payloadSize < 0 || payloadSize > MAX_PAYLOAD_BYTES) {
-            throw new IllegalStateException("Invalid payload size " + payloadSize + " while reading "
-                    + context + " on page " + pageNo);
+            throw new DatabaseCorruptionException(pageNo,
+                    context + ": invalid payload size " + payloadSize);
         }
         int local = localPayloadSize(payloadSize, index);
         byte[] out = new byte[(int) payloadSize];
@@ -137,12 +149,12 @@ final class PageAccess {
         int current = firstOverflow;
         while (remaining > 0) {
             if (current <= 0 || current > database.pageCount()) {
-                throw new IllegalStateException("Invalid overflow page number " + current
-                        + " while reading " + context + " on page " + pageNo);
+                throw new DatabaseCorruptionException(pageNo,
+                        context + ": invalid overflow page number " + current);
             }
             if (!seen.add(current)) {
-                throw new IllegalStateException("Overflow page cycle detected at page " + current
-                        + " while reading " + context + " on page " + pageNo);
+                throw new DatabaseCorruptionException(current,
+                        context + ": overflow page cycle on page " + pageNo);
             }
             ByteBuffer overflow = pageSlice(current);
             int next = overflow.getInt(0);
@@ -154,8 +166,8 @@ final class PageAccess {
             current = next;
         }
         if (current != 0) {
-            throw new IllegalStateException("Overflow chain is longer than payload size while reading "
-                    + context + " on page " + pageNo + " (next overflow page " + current + ")");
+            throw new DatabaseCorruptionException(pageNo,
+                    context + ": overflow chain longer than payload size (next overflow page " + current + ")");
         }
         return new PayloadRead(out, firstOverflow);
     }
@@ -194,7 +206,7 @@ final class PageAccess {
         int current = firstOverflow;
         while (current != 0) {
             if (current < 2 || current > database.pageCount() || !seen.add(current)) {
-                throw new IllegalStateException("Invalid overflow chain at page " + current);
+                throw new DatabaseCorruptionException(current, "invalid overflow chain");
             }
             int next = buf().getInt((int) pageStart(current));
             database.freePage(current);
