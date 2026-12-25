@@ -22,6 +22,21 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+# sqlite3 binary used for dumps/integrity/.recover measurements.
+# Point SQLITE3_BIN at a custom build (e.g. with SQLITE_ENABLE_DBPAGE_VTAB) to
+# enable the `sqlite3 .recover` comparison on systems whose stock build lacks it.
+SQLITE3_BIN = os.environ.get("SQLITE3_BIN", "sqlite3")
+
+
+def java_bin():
+    """Project JDK: $JAVA_HOME/bin/java, else a java-21 install, else PATH java."""
+    jh = os.environ.get("JAVA_HOME")
+    if jh and Path(jh, "bin", "java").exists():
+        return str(Path(jh, "bin", "java"))
+    for cand in ("/usr/lib/jvm/java-21-openjdk-amd64/bin/java",):
+        if Path(cand).exists():
+            return cand
+    return "java"
 JAR = ROOT / "target" / "aerosql.jar"
 OUT_MD = ROOT / "docs" / "RECOVERY.md"
 PAGE_SIZE = 4096
@@ -36,7 +51,13 @@ DUMP_SQL = {
 
 
 def run(cmd, timeout=120, input_text=None):
-    p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, input=input_text)
+    p = subprocess.run(cmd, capture_output=True, text=True, errors="replace",
+                       timeout=timeout, input=input_text)
+    return p.returncode, p.stdout, p.stderr
+
+
+def run_bytes(cmd, timeout=120, input_bytes=None):
+    p = subprocess.run(cmd, capture_output=True, timeout=timeout, input=input_bytes)
     return p.returncode, p.stdout, p.stderr
 
 
@@ -73,7 +94,7 @@ def build_base(path):
 
 
 def cli_dump(db, sql):
-    rc, out, err = run(["sqlite3", str(db), sql], timeout=60)
+    rc, out, err = run([SQLITE3_BIN, str(db), sql], timeout=60)
     if rc != 0:
         return None, (err.strip().splitlines() or ["sqlite3 error"])[0][:80]
     lines = out.splitlines()
@@ -86,7 +107,7 @@ def cli_dump(db, sql):
 
 def measure(db, expected):
     """Return (integrity, {table: (recovered_count, matched_count, err)})."""
-    rc, out, err = run(["sqlite3", str(db), "PRAGMA integrity_check;"], timeout=60)
+    rc, out, err = run([SQLITE3_BIN, str(db), "PRAGMA integrity_check;"], timeout=60)
     first = (out.strip().splitlines() or [""])[0]
     integrity = first if rc == 0 and first == "ok" else f"FAIL(exit={rc}): {first[:60]}"
     result = {}
@@ -206,9 +227,12 @@ def fmt_counts(result):
 def main():
     if not JAR.exists():
         sys.exit(f"jar not found at {JAR}; run: mvn -o -DskipTests package")
-    cli_rc, cli_ver, _ = run(["sqlite3", "--version"])
+    cli_rc, cli_ver, _ = run([SQLITE3_BIN, "--version"])
     cli_version = cli_ver.strip() if cli_rc == 0 else "sqlite3 NOT FOUND"
-    jrc, jout, jver = run(["java", "-version"], timeout=30)
+    crc, cout, _ = run([SQLITE3_BIN, ":memory:", "PRAGMA compile_options;"], timeout=30)
+    compile_opts = [ln.strip() for ln in cout.splitlines()
+                    if any(k in ln for k in ("DBPAGE", "DBSTAT", "THREADSAFE"))] if crc == 0 else []
+    jrc, jout, jver = run([java_bin(), "-version"], timeout=30)
     java_version = ((jver or jout).strip().splitlines() or ["unknown"])[0] if jrc == 0 else "java not found"
 
     work = Path(tempfile.mkdtemp(prefix="recovery-evidence-"))
@@ -237,7 +261,7 @@ def main():
             aero_out = work / "aero_recovered.db"
             if aero_out.exists():
                 aero_out.unlink()
-            rc, so, se = run(["java", "-jar", str(JAR), "--recover", str(damaged), str(aero_out)])
+            rc, so, se = run([java_bin(), "-jar", str(JAR), "--recover", str(damaged), str(aero_out)])
             h_aero = sha256(damaged)
             if rc == 0 and aero_out.exists():
                 aero_integrity, aero_res = measure(aero_out, expected)
@@ -247,17 +271,21 @@ def main():
                 aero_exit = f"exit {rc}: {((se or so).strip().splitlines() or [''])[0][:70]}"
 
             # sqlite3 .recover
-            rc2, so2, se2 = run(["sqlite3", str(damaged), ".recover"], timeout=120)
+            rc2, so2b, se2b = run_bytes([SQLITE3_BIN, str(damaged), ".recover"], timeout=120)
+            so2 = so2b.decode("utf-8", "replace")
+            se2 = se2b.decode("utf-8", "replace")
             h_sqlite = sha256(damaged)
             sql_lines = so2.splitlines()
             creates = [ln for ln in sql_lines if ln.upper().startswith("CREATE TABLE")]
             if rc2 == 0 and creates:
                 script = work / "sqlite_recovered.sql"
-                script.write_text(so2)
+                script.write_bytes(so2b)
                 rec_db = work / "sqlite_recovered.db"
                 if rec_db.exists():
                     rec_db.unlink()
-                prc, pso, pse = run(["sqlite3", str(rec_db)], input_text=so2, timeout=60)
+                prc, pso_b, pse_b = run_bytes([SQLITE3_BIN, str(rec_db)], input_bytes=so2b, timeout=60)
+                pso = pso_b.decode("utf-8", "replace")
+                pse = pse_b.decode("utf-8", "replace")
                 if prc == 0:
                     lite_integrity, lite_res = measure(rec_db, expected)
                     lite_exit = "ok"
@@ -280,7 +308,8 @@ def main():
         md.append("Generated by `bench/recovery_evidence.py` (fixed offsets, seed "
                   f"{LEAF_DAMAGE_SEED}). Re-run after `mvn -o -DskipTests package` with "
                   "`python3 bench/recovery_evidence.py`.\n")
-        md.append(f"- sqlite3 CLI: `{cli_version}`")
+        md.append(f"- sqlite3 CLI: `{cli_version}` (binary: `{SQLITE3_BIN}`"
+                  + (f", compile options: {', '.join(compile_opts)}" if compile_opts else "") + ")")
         md.append(f"- Python sqlite3 module: `{pysq.sqlite_version}`")
         md.append(f"- Java: `{java_version}`")
         md.append(f"- Base DB: page size {PAGE_SIZE}, {page_count} pages, rows per table: "
