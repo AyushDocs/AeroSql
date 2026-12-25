@@ -12,7 +12,7 @@ A small Java implementation of a SQLite-compatible database engine, built as a l
 ## What it does
 
 - Reads and writes real SQLite database files (page headers, varints, table/index B-trees, `sqlite_master` schema records).
-- Executes a small SQL subset through a hand-written lexer/parser and AST dispatch: `CREATE TABLE`, `CREATE INDEX`, `SELECT`, `INSERT`, `UPDATE`, `DELETE`, `DROP TABLE/INDEX` (see [`SQL_GRAMMAR.md`](SQL_GRAMMAR.md)).
+- Executes a small SQL subset through a hand-written lexer/parser and AST dispatch: `CREATE TABLE`, `CREATE INDEX`, `SELECT`, `INSERT`, `UPDATE`, `DELETE`, `DROP TABLE/INDEX` (see [`docs/SQL_GRAMMAR.md`](docs/SQL_GRAMMAR.md)).
 - Supports indexed equality lookups (`WHERE column = value` on an indexed column), `WHERE` expressions, `ORDER BY`, `LIMIT/OFFSET`, `DISTINCT`, `IN`/`BETWEEN`, and multi-row `VALUES`.
 - Can attempt recovery of a damaged database into a **new** file (`--recover`), without modifying the original.
 - Exposes a small REPL and a benchmark harness for comparing against SQLite.
@@ -84,7 +84,7 @@ make test
 
 ### Minimal tutorial mode (frozen contract)
 
-The project also keeps a small fixed-schema mode used by tests (see [`REQUIREMENTS.md`](REQUIREMENTS.md)):
+The project also keeps a small fixed-schema mode used by tests (see [`docs/REQUIREMENTS.md`](docs/REQUIREMENTS.md)):
 
 ```console
 $ java -jar target/aerosql.jar demo.db
@@ -264,11 +264,13 @@ mvn test
 
 CI runs the test suite on pushes/PRs and checks JaCoCo line coverage (`.github/workflows/build.yml`).
 
-## Contributing / security / license
+## Contributing
 
-- [CONTRIBUTING.md](CONTRIBUTING.md)
-- [SECURITY.md](SECURITY.md)
-- [LICENSE](LICENSE) (MIT)
+Small, focused fixes are welcome. If you change behavior, include or update a test (`mvn test`).
+
+## License
+
+[LICENSE](LICENSE) (MIT)
 
 ---
 Built as a deep dive into SQLite file format and database internals.
