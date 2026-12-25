@@ -113,12 +113,16 @@ public class DatabaseRecovery {
     }
 
     private static int detectPageCount(byte[] bytes, int pageSize) throws IOException {
+        // The real file size caps the page count: a header claiming more pages
+        // than the (possibly truncated) file holds must not be trusted.
         long filePages = (bytes.length + (long) pageSize - 1) / pageSize;
         if (filePages > Integer.MAX_VALUE) {
             throw new IOException("Database is too large to recover in memory: " + bytes.length + " bytes");
         }
         int headerPages = bytes.length >= PAGE_COUNT_OFFSET + 4 ? getInt(bytes, PAGE_COUNT_OFFSET) : 0;
         if (headerPages > 0 && headerPages <= filePages) {
+            // Header claims fewer pages than the file holds (trailing garbage):
+            // keep the header count so padding beyond the database is dropped.
             return headerPages;
         }
         return filePages == 0 ? 1 : (int) filePages;
@@ -127,7 +131,18 @@ public class DatabaseRecovery {
     private static int detectPageSize(byte[] bytes) {
         if (bytes.length == 0) return DEFAULT_PAGE_SIZE;
 
-        int headerPageSize = DatabaseHeaderParser.readPageSize(bytes);
+        // Trust a valid header: correct magic plus a power-of-two page size in
+        // 512..65536 (readPageSize returns -1 for anything else, 65536 for raw 1).
+        // Scoring-based inference is only a fallback for unreadable headers;
+        // it mis-fires on truncated files, where sub-page strides score points
+        // from coincidental payload bytes.
+        if (DatabaseHeaderParser.hasMagic(bytes)) {
+            int headerPageSize = DatabaseHeaderParser.readPageSize(bytes);
+            if (headerPageSize > 0) {
+                return headerPageSize;
+            }
+        }
+
         int best = DEFAULT_PAGE_SIZE;
         long bestScore = -1;
         for (int candidate : CANDIDATE_PAGE_SIZES) {
@@ -136,9 +151,6 @@ public class DatabaseRecovery {
                 best = candidate;
                 bestScore = score;
             }
-        }
-        if (headerPageSize > 0 && scorePageSize(bytes, headerPageSize) >= bestScore) {
-            return headerPageSize;
         }
         return best;
     }

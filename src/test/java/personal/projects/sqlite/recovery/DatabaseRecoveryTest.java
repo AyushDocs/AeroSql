@@ -146,6 +146,31 @@ class DatabaseRecoveryTest {
     }
 
     @Test
+    void truncatedFileKeepsHeaderPageSizeAndSchema() throws Exception {
+        Path source = dir.resolve("truncated.db");
+        try (Database database = Database.open(source.toString())) {
+            exec(database, "CREATE TABLE t (a INTEGER, b TEXT)");
+            String filler = "v".repeat(200);
+            for (int i = 1; i <= 800; i++) {
+                exec(database, "INSERT INTO t VALUES (" + i + ", '" + filler + i + "')");
+            }
+        }
+        byte[] bytes = Files.readAllBytes(source);
+        int pages = bytes.length / 4096;
+        assertTrue(pages > 4, "expected a multi-page database, got " + pages + " pages");
+        Files.write(source, java.util.Arrays.copyOf(bytes, (pages / 2) * 4096));
+
+        Path target = dir.resolve("truncated-recovered.db");
+        DatabaseRecovery.RecoveryReport report = DatabaseRecovery.recover(source, target);
+
+        // Header is intact in a truncated file, so its page size must be trusted
+        // (scoring-based inference previously mis-detected 1024 here).
+        assertEquals(4096, report.pageSize(), report.summary());
+        assertEquals(1, report.tables(), report.summary());
+        assertTrue(report.rows() > 0 && report.rows() < 800, report.summary());
+    }
+
+    @Test
     void refusesToOverwriteTheSourceDatabase() throws Exception {
         Path source = createDatabase();
         assertThrows(IOException.class, () -> DatabaseRecovery.recover(source, source));
