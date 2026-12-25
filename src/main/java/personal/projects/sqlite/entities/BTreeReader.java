@@ -18,6 +18,7 @@ public class BTreeReader {
     private final int pageSize;
 
     public List<Row> readTable(int rootPageNumber) {
+        ensureNoAutoVacuum();
         List<Row> rows = new ArrayList<>();
         parsePage(rootPageNumber, rows);
         return rows;
@@ -118,6 +119,7 @@ public class BTreeReader {
     }
 
     public List<Long> searchIndex(int rootPage, byte[] keyRecord, int keyColumns, String operator) {
+        ensureNoAutoVacuum();
         List<Long> rowIds = new ArrayList<>();
         if ("=".equals(operator)) {
             prunedExact(rootPage, keyRecord, keyColumns, rowIds);
@@ -196,8 +198,8 @@ public class BTreeReader {
         for (int off : cellPointers(pageNo, headerLen(PageType.LEAF_INDEX))) {
             SegmentReader r = new SegmentReader(pageSlice(pageStart(pageNo)));
             r.goTo(off);
-            int payloadSize = (int) r.readVarInt();
-            payloads.add(r.readNBytes(payloadSize));
+            long payloadSize = r.readVarInt();
+            payloads.add(readPayload(r, payloadSize, PageType.LEAF_INDEX, pageNo, "index leaf cell"));
         }
         return payloads;
     }
@@ -210,8 +212,9 @@ public class BTreeReader {
             SegmentReader r = new SegmentReader(pageSlice(pageStart(pageNo)));
             r.goTo(off);
             int childPage = r.readInt();
-            int sepLen = (int) r.readVarInt();
-            cells.add(new IndexInteriorCell(childPage, r.readNBytes(sepLen)));
+            long sepLen = r.readVarInt();
+            byte[] sep = readPayload(r, sepLen, PageType.INTERIOR_INDEX, pageNo, "index interior cell");
+            cells.add(new IndexInteriorCell(childPage, sep));
         }
         return cells;
     }
@@ -286,12 +289,15 @@ public class BTreeReader {
             reader.goTo(off);
             long payloadSize = reader.readVarInt();
             long rowId = reader.readVarInt();
-            int payloadStart = (int) reader.getOffset();
-            int headerSize = (int) reader.readVarInt();
-            int headerEnd = payloadStart + headerSize;
+            byte[] payload = readPayload(reader, payloadSize, PageType.LEAF_TABLE, pageNo,
+                    "table leaf rowid " + rowId);
+
+            SegmentReader pr = new SegmentReader(payload);
+            int headerSize = (int) pr.readVarInt();
+            long headerEnd = headerSize;
             List<Integer> serialTypes = new ArrayList<>();
-            while (reader.getOffset() < headerEnd) {
-                serialTypes.add((int) reader.readVarInt());
+            while (pr.getOffset() < headerEnd) {
+                serialTypes.add((int) pr.readVarInt());
             }
             List<Object> values = new ArrayList<>();
             for (int serialType : serialTypes) {
@@ -299,16 +305,90 @@ public class BTreeReader {
                 if (serialType == 0) {
                     values.add(null);
                 } else if (serialType >= 13 && serialType % 2 != 0) {
-                    values.add(new String(reader.readNBytes(size), StandardCharsets.UTF_8));
+                    values.add(new String(pr.readNBytes(size), StandardCharsets.UTF_8));
                 } else if (serialType >= 12 && serialType % 2 == 0) {
-                    values.add(reader.readNBytes(size));
+                    values.add(pr.readNBytes(size));
                 } else {
-                    values.add(readNumeric(reader, serialType));
+                    values.add(readNumeric(pr, serialType));
                 }
             }
             rows.add(new Row(rowId, values));
         }
         return rows;
+    }
+
+    private int usableSize() {
+        return pageSize - (dbFile.get(20) & 0xFF);
+    }
+
+    private int maxLocal(PageType type) {
+        int u = usableSize();
+        return (type == PageType.LEAF_TABLE) ? (u - 35) : (((u - 12) * 64 / 255) - 23);
+    }
+
+    private int minLocal() {
+        int u = usableSize();
+        return ((u - 12) * 32 / 255) - 23;
+    }
+
+    private int localPayloadSize(long payloadSize, PageType type) {
+        int x = maxLocal(type);
+        if (payloadSize <= x) return (int) payloadSize;
+        int m = minLocal();
+        int u = usableSize();
+        int k = m + (int) (((payloadSize - m) % (u - 4)));
+        return (k <= x) ? k : m;
+    }
+
+    private void ensureNoAutoVacuum() {
+        int largestRoot = dbFile.getInt(52);
+        int incrementalVacuum = dbFile.getInt(64);
+        if (largestRoot != 0 || incrementalVacuum != 0) {
+            throw new UnsupportedOperationException(
+                    "Auto-vacuum/incremental-vacuum databases are not supported (pointer-map pages cannot be read safely)");
+        }
+    }
+
+    private int pageCount() {
+        return dbFile.getInt(28);
+    }
+
+    private byte[] readPayload(SegmentReader reader, long payloadSize, PageType type, int pageNo, String context) {
+        int local = localPayloadSize(payloadSize, type);
+        byte[] out = new byte[(int) payloadSize];
+        byte[] localBytes = reader.readNBytes(local);
+        System.arraycopy(localBytes, 0, out, 0, local);
+        if (local == payloadSize) {
+            return out;
+        }
+        int nextOverflow = reader.readInt();
+        int copied = local;
+        Set<Integer> seen = new HashSet<>();
+        int current = nextOverflow;
+        int remaining = (int) payloadSize - copied;
+        while (remaining > 0) {
+            if (current <= 0 || current > pageCount()) {
+                throw new IllegalStateException("Invalid overflow page number " + current
+                        + " while reading " + context + " on page " + pageNo);
+            }
+            if (!seen.add(current)) {
+                throw new IllegalStateException("Overflow page cycle detected at page " + current
+                        + " while reading " + context + " on page " + pageNo);
+            }
+            ByteBuffer overflow = pageSlice(pageStart(current));
+            int next = overflow.getInt(0);
+            int canTake = Math.min(remaining, usableSize() - 4);
+            overflow.position(4);
+            overflow.get(out, copied, canTake);
+            copied += canTake;
+            remaining -= canTake;
+            current = next;
+        }
+        if (current != 0) {
+            throw new IllegalStateException("Overflow chain is longer than payload size while reading "
+                    + context + " on page " + pageNo + " (next overflow page " + current + ")");
+        }
+        return out;
     }
 
     private PageType pageType(int pageNo) {
