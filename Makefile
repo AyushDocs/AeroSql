@@ -1,4 +1,4 @@
-# SqliteClone Makefile
+# AeroSQL Makefile
 
 # Variables (expects Java 21+ on PATH or JAVA_HOME already set)
 MVN = mvn
