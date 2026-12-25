@@ -242,7 +242,15 @@ public class Database implements AutoCloseable {
         return pageSize - (memoryMap.get(20) & 0xFF);
     }
 
+    /** Auto-vacuum/incremental-vacuum files (header largest-root field set) are read-rejected elsewhere; never rewrite their freelist. */
+    private boolean isAutoVacuum() {
+        return memoryMap.getInt(52) != 0 || memoryMap.getInt(64) != 0;
+    }
+
     private void loadFreelistFromDisk() {
+        if (isAutoVacuum()) {
+            return;
+        }
         int trunk = memoryMap.getInt(FIRST_FREELIST_TRUNK_OFFSET);
         java.util.Set<Integer> seen = new java.util.HashSet<>();
         int guard = 0;
@@ -272,6 +280,9 @@ public class Database implements AutoCloseable {
     }
 
     private synchronized void persistFreelist() {
+        if (isAutoVacuum()) {
+            return; // leave auto-vacuum files byte-identical on open/close
+        }
         if (freePages.isEmpty()) {
             memoryMap.putInt(FIRST_FREELIST_TRUNK_OFFSET, 0);
             memoryMap.putInt(FREELIST_COUNT_OFFSET, 0);

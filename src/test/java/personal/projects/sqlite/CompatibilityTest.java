@@ -301,6 +301,29 @@ class CompatibilityTest {
         assertIntegrityOk(db);
     }
 
+    @Test
+    void insertIntoAutoVacuumDatabaseFailsCleanlyAndLeavesFileUnchanged() throws Exception {
+        requireSqlite3();
+        Path db = dir.resolve("autovacuum.db");
+        sqlite3(db, "PRAGMA auto_vacuum=FULL; CREATE TABLE t(id INTEGER, v TEXT); INSERT INTO t VALUES (1, 'one');");
+        String hashBefore = sha256(db);
+
+        try (Database database = Database.open(db.toString())) {
+            UnsupportedOperationException e = assertThrows(UnsupportedOperationException.class,
+                    () -> exec(database, "INSERT INTO t VALUES (2, 'two')"));
+            assertTrue(e.getMessage().toLowerCase().contains("auto-vacuum"), e.getMessage());
+        }
+
+        assertEquals(hashBefore, sha256(db), "auto-vacuum file must be byte-identical after a rejected INSERT");
+        assertEquals("1", sqlite3(db, "SELECT count(*) FROM t;"));
+        assertEquals("ok", sqlite3(db, "PRAGMA integrity_check;"));
+    }
+
+    private static String sha256(Path file) throws Exception {
+        return java.util.HexFormat.of().formatHex(
+                java.security.MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(file)));
+    }
+
     private static void runPython(String script, String arg) throws Exception {
         Path tmp = Files.createTempFile("compat", ".py");
         Files.writeString(tmp, script);
