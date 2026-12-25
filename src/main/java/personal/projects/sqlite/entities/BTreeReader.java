@@ -20,6 +20,11 @@ public class BTreeReader {
 
     public List<Row> readTable(int rootPageNumber) {
         ensureNoAutoVacuum();
+        PageType rootType = pageType(rootPageNumber);
+        if (rootType == PageType.LEAF_INDEX || rootType == PageType.INTERIOR_INDEX) {
+            throw new personal.projects.sqlite.exceptions.UnsupportedFeatureException(
+                    "WITHOUT ROWID tables are not supported (root page " + rootPageNumber + " is an index b-tree)");
+        }
         List<Row> rows = new ArrayList<>();
         parsePage(rootPageNumber, rows, new HashSet<>());
         return rows;

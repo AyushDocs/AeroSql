@@ -23,9 +23,24 @@ public record TableSchema(String name, int rootPage, List<String> columns, List<
                 .filter(row -> "table".equals(row.columns().get(0))
                         && tableName.equalsIgnoreCase((String) row.columns().get(1)))
                 .findFirst()
-                .orElseThrow(() -> new TableNotFoundException(tableName, schemaRows.isEmpty()));
+                .orElse(null);
+        if (entry == null) {
+            boolean isView = schemaRows.stream().anyMatch(row -> "view".equals(row.columns().get(0))
+                    && tableName.equalsIgnoreCase((String) row.columns().get(1)));
+            if (isView) {
+                throw new personal.projects.sqlite.exceptions.UnsupportedFeatureException(
+                        "views are not supported (object " + tableName + " is a view)");
+            }
+            throw new TableNotFoundException(tableName, schemaRows.isEmpty());
+        }
         int rootPage = (int) (long) entry.columns().get(3);
-        List<String> columns = parseTableColumns((String) entry.columns().get(4));
+        String createSql = (String) entry.columns().get(4);
+        String upper = createSql == null ? "" : createSql.toUpperCase(java.util.Locale.ROOT);
+        if (upper.contains("GENERATED")) {
+            throw new personal.projects.sqlite.exceptions.UnsupportedFeatureException(
+                    "generated columns are not supported (table " + tableName + ")");
+        }
+        List<String> columns = parseTableColumns(createSql);
         return new TableSchema(tableName, rootPage, columns, resolveIndexes(schemaRows, tableName));
     }
 
@@ -51,21 +66,29 @@ public record TableSchema(String name, int rootPage, List<String> columns, List<
         for (BTreeReader.Row row : schemaRows) {
             if (!"index".equals(row.columns().get(0))) continue;
             if (!tableName.equalsIgnoreCase((String) row.columns().get(2))) continue;
-            Matcher m = INDEX_SQL.matcher((String) row.columns().get(4));
-            int indexRoot = (int) (long) row.columns().get(3);
+            Object sqlObj = row.columns().get(4);
+            if (!(sqlObj instanceof String sql)) {
+                // auto-index (NULL sql) or non-text: not usable, not corruption
+                continue;
+            }
+            Matcher m = INDEX_SQL.matcher(sql);
             if (!m.find()) {
-                throw new personal.projects.sqlite.exceptions.DatabaseCorruptionException(indexRoot,
-                        "unparseable CREATE INDEX schema SQL: " + row.columns().get(4));
+                // unsupported index form (expression/partial/etc.) - skip, do not mislabel as corruption
+                continue;
             }
             boolean unique = m.group(1) != null;
             List<String> indexColumns = new ArrayList<>();
+            boolean supported = true;
             for (String part : m.group(2).split(",")) {
                 String col = part.trim();
                 if (!col.matches("\\w+")) {
-                    throw new personal.projects.sqlite.exceptions.DatabaseCorruptionException(indexRoot,
-                            "index " + row.columns().get(1) + " uses an expression; unsupported");
+                    supported = false; // expression index
+                    break;
                 }
                 indexColumns.add(col);
+            }
+            if (!supported || indexColumns.isEmpty()) {
+                continue;
             }
             indexes.add(new Index((String) row.columns().get(1),
                     (int) (long) row.columns().get(3), unique, indexColumns));

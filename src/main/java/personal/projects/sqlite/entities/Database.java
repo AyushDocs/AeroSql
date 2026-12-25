@@ -212,6 +212,8 @@ public class Database implements AutoCloseable {
             throw e;
         } catch (personal.projects.sqlite.parser.SqlParseException e) {
             throw e; // user syntax error, not corruption
+        } catch (personal.projects.sqlite.exceptions.UnsupportedFeatureException e) {
+            return CommandResult.failure("Unsupported feature: " + e.getMessage());
         } catch (RuntimeException | StackOverflowError e) {
             throw new personal.projects.sqlite.exceptions.DatabaseCorruptionException(-1,
                     "damaged database: " + e.getMessage(), true, e);
