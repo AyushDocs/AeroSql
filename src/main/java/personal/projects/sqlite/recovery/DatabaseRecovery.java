@@ -8,6 +8,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HexFormat;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -516,6 +517,11 @@ public class DatabaseRecovery {
     }
 
     // ---- strict structural validation (fast-path acceptance) ----
+    // Mirrors the checks sqlite3's PRAGMA integrity_check performs that are
+    // visible in the file format: header constants, page/cell bounds, freeblock
+    // chains, coverage+fragmentation accounting, rowid/key ordering, uniform
+    // depth, overflow chain lengths, freelist accounting, and index-vs-table
+    // cross-checks. Any mismatch rejects the fast path -> salvage-rebuild.
 
     private static void addError(List<String> errors, String msg) {
         if (errors.size() < 50) {
@@ -538,6 +544,391 @@ public class DatabaseRecovery {
         return (int) (k <= x ? k : m);
     }
 
+    private record WalkInfo(long minKey, long maxKey, int depth, boolean empty) {}
+
+    private static final class StrictWalker {
+        final byte[] data;
+        final int pageSize;
+        final int usable;
+        final int pageCount;
+        final Set<Integer> visited = new HashSet<>();
+        final List<String> errors;
+
+        StrictWalker(byte[] data, int pageSize, List<String> errors) {
+            this.data = data;
+            this.pageSize = pageSize;
+            this.usable = usableOf(data, pageSize);
+            this.pageCount = data.length / pageSize;
+            this.errors = errors;
+        }
+
+        int contentStart(int base, int hdrOff) {
+            int raw = getUShort(data, base + hdrOff + 5);
+            return (raw == 0 && pageSize == 65536) ? 65536 : raw;
+        }
+
+        /** Validates header bounds + freeblock chain (mirrors btreeComputeFreeSpace); returns numCells or -1. */
+        int validatePageHeader(int pageNo, int base, int hdrOff, int headerLen, List<int[]> ranges) {
+            int numCells = getUShort(data, base + hdrOff + 3);
+            int cs = contentStart(base, hdrOff);
+            int pointerEnd = hdrOff + headerLen + numCells * 2;
+            if (pointerEnd > usable) {
+                addError(errors, "page " + pageNo + " cell pointer array overflows page");
+                return -1;
+            }
+            if (cs < pointerEnd || cs > usable) {
+                addError(errors, "page " + pageNo + " content start " + cs + " out of bounds");
+                return -1;
+            }
+            // Freeblock chain (btreeComputeFreeSpace rules).
+            int nFree = (data[base + hdrOff + 7] & 0xFF) + cs;
+            int pc = getUShort(data, base + hdrOff + 1);
+            if (pc > 0) {
+                if (pc < cs) {
+                    addError(errors, "page " + pageNo + " first freeblock before content area");
+                    return -1;
+                }
+                while (true) {
+                    if (pc > usable - 4) {
+                        addError(errors, "page " + pageNo + " freeblock off end of page");
+                        return -1;
+                    }
+                    int next = getUShort(data, base + pc);
+                    int size = getUShort(data, base + pc + 2);
+                    nFree += size;
+                    ranges.add(new int[]{pc, pc + size});
+                    if (next == 0) {
+                        if (pc + size > usable) {
+                            addError(errors, "page " + pageNo + " last freeblock extends past page end");
+                            return -1;
+                        }
+                        break;
+                    }
+                    if (next <= pc + size + 3) {
+                        addError(errors, "page " + pageNo + " freeblock chain not ascending");
+                        return -1;
+                    }
+                    pc = next;
+                }
+            }
+            int iCellFirst = hdrOff + headerLen + numCells * 2;
+            if (nFree > usable || nFree < iCellFirst) {
+                addError(errors, "page " + pageNo + " free-space accounting inconsistent");
+                return -1;
+            }
+            return numCells;
+        }
+
+        /** Coverage + fragmentation accounting mirroring integrity.c. */
+        void checkCoverage(int pageNo, int hdrOff, int headerLen, int numCells,
+                           List<int[]> ranges) {
+            int cs = contentStart((pageNo - 1) * pageSize, hdrOff);
+            List<int[]> sorted = new ArrayList<>(ranges);
+            sorted.sort(java.util.Comparator.comparingInt(r -> r[0]));
+            long prevEnd = cs;
+            long frag = 0;
+            boolean overlap = false;
+            for (int[] r : sorted) {
+                if (r[0] < prevEnd) {
+                    addError(errors, "page " + pageNo + " overlapping cells/freeblocks at " + r[0]);
+                    overlap = true;
+                    break;
+                }
+                frag += r[0] - prevEnd;
+                prevEnd = r[1];
+            }
+            if (!overlap) {
+                frag += usable - prevEnd;
+                int reported = data[(pageNo - 1) * pageSize + hdrOff + 7] & 0xFF;
+                if (frag != reported) {
+                    addError(errors, "page " + pageNo + " fragmentation of " + frag + " reported as " + reported);
+                }
+            }
+        }
+
+        WalkInfo walkTable(int pageNo, boolean isRoot, Map<Long, List<Object>> collect) {
+            if (pageNo < 1 || pageNo > pageCount) {
+                addError(errors, "page number " + pageNo + " out of range");
+                return null;
+            }
+            if (!visited.add(pageNo)) {
+                addError(errors, "page " + pageNo + " referenced more than once");
+                return null;
+            }
+            int base = (pageNo - 1) * pageSize;
+            int hdrOff = pageNo == 1 ? HEADER_SIZE : 0;
+            int type = data[base + hdrOff] & 0xFF;
+            boolean interior = type == 0x05;
+            boolean leaf = type == 0x0D;
+            if (!interior && !leaf) {
+                addError(errors, "page " + pageNo + " has type " + type + " (expected table interior/leaf)");
+                return null;
+            }
+            int headerLen = interior ? 12 : 8;
+            List<int[]> ranges = new ArrayList<>();
+            int numCells = validatePageHeader(pageNo, base, hdrOff, headerLen, ranges);
+            if (numCells < 0) {
+                return null;
+            }
+            int cs = contentStart(base, hdrOff);
+            if (leaf) {
+                long prevRowid = Long.MIN_VALUE;
+                long min = Long.MAX_VALUE;
+                long max = Long.MIN_VALUE;
+                for (int i = 0; i < numCells; i++) {
+                    int ptr = getUShort(data, base + hdrOff + headerLen + i * 2);
+                    String ctx = "page " + pageNo + " cell " + i;
+                    if (ptr < cs || ptr > usable - 4) {
+                        addError(errors, ctx + " offset " + ptr + " out of range");
+                        continue;
+                    }
+                    int pos = base + ptr;
+                    VarInt payloadSize = readVarInt(data, pos, base + usable);
+                    if (payloadSize == null || payloadSize.value() < 0 || payloadSize.value() > data.length) {
+                        addError(errors, ctx + ": invalid payload size");
+                        continue;
+                    }
+                    pos = payloadSize.next();
+                    VarInt rowid = readVarInt(data, pos, base + usable);
+                    if (rowid == null) {
+                        addError(errors, ctx + ": unreadable rowid");
+                        continue;
+                    }
+                    long rid = rowid.value();
+                    if (rid <= prevRowid) {
+                        addError(errors, ctx + ": rowid " + rid + " out of order");
+                    }
+                    prevRowid = rid;
+                    min = Math.min(min, rid);
+                    max = Math.max(max, rid);
+                    int local = localPayloadSize(payloadSize.value(), usable, false);
+                    long cellEnd = (long) rowid.next() + local + (payloadSize.value() > local ? 4 : 0);
+                    ranges.add(new int[]{ptr, (int) (cellEnd - base)});
+                    byte[] payload = strictAssemble(payloadSize.value(), rowid.next(), base, false, ctx);
+                    if (payload != null && collect != null) {
+                        List<Object> values = decodeRecordStrict(payload);
+                        if (values == null) {
+                            addError(errors, ctx + " record does not decode exactly");
+                        } else if (collect.put(rid, values) != null) {
+                            addError(errors, ctx + " duplicate rowid " + rid);
+                        }
+                    }
+                }
+                checkCoverage(pageNo, hdrOff, headerLen, numCells, ranges);
+                if (numCells == 0 && !isRoot) {
+                    addError(errors, "page " + pageNo + " is an empty non-root leaf");
+                }
+                return new WalkInfo(numCells == 0 ? 0 : min, numCells == 0 ? 0 : max, 0, numCells == 0);
+            }
+            // interior table
+            int rightmost = getInt(data, base + hdrOff + 8);
+            if (rightmost < 1 || rightmost > pageCount) {
+                addError(errors, "page " + pageNo + " rightmost child " + rightmost + " out of range");
+                return null;
+            }
+            List<WalkInfo> childInfos = new ArrayList<>();
+            List<Long> keys = new ArrayList<>();
+            for (int i = 0; i < numCells; i++) {
+                int ptr = getUShort(data, base + hdrOff + headerLen + i * 2);
+                String ctx = "page " + pageNo + " cell " + i;
+                if (ptr < cs || ptr > usable - 4) {
+                    addError(errors, ctx + " offset " + ptr + " out of range");
+                    childInfos.add(null);
+                    keys.add(null);
+                    continue;
+                }
+                int child = getInt(data, base + ptr);
+                VarInt key = readVarInt(data, base + ptr + 4, base + usable);
+                if (key == null) {
+                    addError(errors, ctx + ": unreadable key");
+                    childInfos.add(null);
+                    keys.add(null);
+                    continue;
+                }
+                ranges.add(new int[]{ptr, key.next() - base});
+                keys.add(key.value());
+                childInfos.add(walkTable(child, false, collect));
+            }
+            WalkInfo rightInfo = walkTable(rightmost, false, collect);
+            childInfos.add(rightInfo);
+            checkCoverage(pageNo, hdrOff, headerLen, numCells, ranges);
+            int depth = -1;
+            long min = Long.MAX_VALUE;
+            long max = Long.MIN_VALUE;
+            for (int i = 0; i < childInfos.size(); i++) {
+                WalkInfo ci = childInfos.get(i);
+                if (ci == null) continue;
+                if (depth == -1) {
+                    depth = ci.depth() + 1;
+                } else if (ci.depth() + 1 != depth) {
+                    addError(errors, "page " + pageNo + " child depth differs");
+                }
+                if (!ci.empty()) {
+                    min = Math.min(min, ci.minKey());
+                    max = Math.max(max, ci.maxKey());
+                }
+                Long key = i < keys.size() ? keys.get(i) : null;
+                if (key != null) {
+                    WalkInfo next = i + 1 < childInfos.size() ? childInfos.get(i + 1) : null;
+                    if (!ci.empty() && key < ci.maxKey()) {
+                        addError(errors, "page " + pageNo + " cell " + i + " key " + key + " < child max " + ci.maxKey());
+                    }
+                    if (next != null && !next.empty() && key >= next.minKey()) {
+                        addError(errors, "page " + pageNo + " cell " + i + " key " + key + " >= next child min " + next.minKey());
+                    }
+                }
+            }
+            if (numCells == 0 && !isRoot) {
+                addError(errors, "page " + pageNo + " is an empty non-root interior page");
+            }
+            boolean empty = childInfos.stream().allMatch(ci -> ci == null || ci.empty());
+            return new WalkInfo(empty ? 0 : min, empty ? 0 : max, Math.max(depth, 0), empty);
+        }
+
+        int walkIndex(int pageNo, boolean isRoot, List<List<Object>> recordsOut) {
+            if (pageNo < 1 || pageNo > pageCount) {
+                addError(errors, "index page number " + pageNo + " out of range");
+                return -1;
+            }
+            if (!visited.add(pageNo)) {
+                addError(errors, "index page " + pageNo + " referenced more than once");
+                return -1;
+            }
+            int base = (pageNo - 1) * pageSize;
+            int hdrOff = pageNo == 1 ? HEADER_SIZE : 0;
+            int type = data[base + hdrOff] & 0xFF;
+            boolean interior = type == 0x02;
+            boolean leaf = type == 0x0A;
+            if (!interior && !leaf) {
+                addError(errors, "index page " + pageNo + " has type " + type + " (expected index interior/leaf)");
+                return -1;
+            }
+            int headerLen = interior ? 12 : 8;
+            List<int[]> ranges = new ArrayList<>();
+            int numCells = validatePageHeader(pageNo, base, hdrOff, headerLen, ranges);
+            if (numCells < 0) {
+                return -1;
+            }
+            int cs = contentStart(base, hdrOff);
+            if (leaf) {
+                for (int i = 0; i < numCells; i++) {
+                    int ptr = getUShort(data, base + hdrOff + headerLen + i * 2);
+                    String ctx = "index page " + pageNo + " cell " + i;
+                    if (ptr < cs || ptr > usable - 4) {
+                        addError(errors, ctx + " offset " + ptr + " out of range");
+                        continue;
+                    }
+                    VarInt payloadSize = readVarInt(data, base + ptr, base + usable);
+                    if (payloadSize == null || payloadSize.value() < 0 || payloadSize.value() > data.length) {
+                        addError(errors, ctx + ": invalid payload size");
+                        continue;
+                    }
+                    int local = localPayloadSize(payloadSize.value(), usable, true);
+                    long cellEnd = (long) payloadSize.next() + local + (payloadSize.value() > local ? 4 : 0);
+                    ranges.add(new int[]{ptr, (int) (cellEnd - base)});
+                    byte[] payload = strictAssemble(payloadSize.value(), payloadSize.next(), base, true, ctx);
+                    if (payload != null && recordsOut != null) {
+                        List<Object> values = decodeRecordStrict(payload);
+                        if (values == null) {
+                            addError(errors, ctx + " record does not decode exactly");
+                        } else {
+                            recordsOut.add(values);
+                        }
+                    }
+                }
+                checkCoverage(pageNo, hdrOff, headerLen, numCells, ranges);
+                if (numCells == 0 && !isRoot) {
+                    addError(errors, "index page " + pageNo + " is an empty non-root leaf");
+                }
+                return 0;
+            }
+            int rightmost = getInt(data, base + hdrOff + 8);
+            if (rightmost < 1 || rightmost > pageCount) {
+                addError(errors, "index page " + pageNo + " rightmost child " + rightmost + " out of range");
+                return -1;
+            }
+            int depth = -1;
+            for (int i = 0; i < numCells; i++) {
+                int ptr = getUShort(data, base + hdrOff + headerLen + i * 2);
+                String ctx = "index page " + pageNo + " cell " + i;
+                if (ptr < cs || ptr > usable - 4) {
+                    addError(errors, ctx + " offset " + ptr + " out of range");
+                    continue;
+                }
+                int child = getInt(data, base + ptr);
+                VarInt sepSize = readVarInt(data, base + ptr + 4, base + usable);
+                if (sepSize == null || sepSize.value() < 0 || sepSize.value() > data.length) {
+                    addError(errors, ctx + ": invalid separator size");
+                    continue;
+                }
+                int local = localPayloadSize(sepSize.value(), usable, true);
+                long cellEnd = (long) sepSize.next() + local + (sepSize.value() > local ? 4 : 0);
+                ranges.add(new int[]{ptr, (int) (cellEnd - base)});
+                int childDepth = walkIndex(child, false, recordsOut);
+                if (childDepth >= 0) {
+                    if (depth == -1) depth = childDepth + 1;
+                    else if (childDepth + 1 != depth) addError(errors, "index page " + pageNo + " child depth differs");
+                }
+                byte[] payload = strictAssemble(sepSize.value(), sepSize.next(), base, true, ctx);
+                if (payload != null && recordsOut != null) {
+                    List<Object> values = decodeRecordStrict(payload);
+                    if (values == null) {
+                        addError(errors, ctx + " separator does not decode exactly");
+                    } else {
+                        recordsOut.add(values);
+                    }
+                }
+            }
+            int rightDepth = walkIndex(rightmost, false, recordsOut);
+            if (rightDepth >= 0) {
+                if (depth == -1) depth = rightDepth + 1;
+                else if (rightDepth + 1 != depth) addError(errors, "index page " + pageNo + " child depth differs");
+            }
+            checkCoverage(pageNo, hdrOff, headerLen, numCells, ranges);
+            if (numCells == 0 && !isRoot) {
+                addError(errors, "index page " + pageNo + " is an empty non-root interior page");
+            }
+            return Math.max(depth, 0);
+        }
+
+        byte[] strictAssemble(long p, int payloadPos, int cellBase, boolean index, String ctx) {
+            int local = localPayloadSize(p, usable, index);
+            long localEnd = (long) payloadPos + local + (p > local ? 4 : 0);
+            if (localEnd > cellBase + usable) {
+                addError(errors, ctx + ": local payload overflows page");
+                return null;
+            }
+            byte[] out = new byte[(int) p];
+            System.arraycopy(data, payloadPos, out, 0, local);
+            if (p == local) {
+                return out;
+            }
+            int current = getInt(data, payloadPos + local);
+            long remaining = p - local;
+            int copied = local;
+            Set<Integer> chainSeen = new HashSet<>();
+            while (remaining > 0) {
+                if (current < 2 || current > pageCount || visited.contains(current) || !chainSeen.add(current)) {
+                    addError(errors, ctx + ": invalid overflow page " + current);
+                    return null;
+                }
+                visited.add(current);
+                int obase = (current - 1) * pageSize;
+                int next = getInt(data, obase);
+                int take = (int) Math.min(remaining, usable - 4L);
+                System.arraycopy(data, obase + 4, out, copied, take);
+                copied += take;
+                remaining -= take;
+                current = next;
+            }
+            if (current != 0) {
+                addError(errors, ctx + ": overflow chain longer than payload");
+                return null;
+            }
+            return out;
+        }
+    }
+
     private static List<String> validateDatabase(byte[] data, int pageSize) {
         List<String> errors = new ArrayList<>();
         if (data.length == 0 || data.length % pageSize != 0) {
@@ -555,11 +946,20 @@ public class DatabaseRecovery {
             addError(errors, "auto-vacuum/incremental-vacuum databases are not accepted by the fast path");
             return errors;
         }
-        int usable = usableOf(data, pageSize);
-        Set<Integer> visited = new HashSet<>();
-        List<List<Object>> schemaRows = new ArrayList<>();
-        strictWalkTable(data, pageSize, usable, pageCount, 1, visited, errors, schemaRows);
+        if ((data[21] & 0xFF) != 64 || (data[22] & 0xFF) != 32 || (data[23] & 0xFF) != 32) {
+            addError(errors, "header payload fractions are not 64/32/32");
+        }
+        if (getInt(data, 92) != getInt(data, 24)) {
+            addError(errors, "version-valid-for does not match change counter");
+        }
 
+        StrictWalker walker = new StrictWalker(data, pageSize, errors);
+        Map<Long, List<Object>> schemaCollect = new LinkedHashMap<>();
+        walker.walkTable(1, true, schemaCollect);
+        List<List<Object>> schemaRows = new ArrayList<>(schemaCollect.values());
+
+        Map<String, Map<Long, List<Object>>> tableRows = new HashMap<>();
+        Map<String, String> tableSql = new HashMap<>();
         for (List<Object> row : schemaRows) {
             if (row.size() < 5 || !(row.get(0) instanceof String kind)) {
                 continue;
@@ -572,19 +972,66 @@ public class DatabaseRecovery {
                 continue;
             }
             int root = rootNum.intValue();
-            if (root == 0) {
-                continue; // virtual table / view-like entry with no b-tree
-            }
-            if ("index".equals(kind)) {
-                strictWalkIndex(data, pageSize, usable, pageCount, root, visited, errors);
+            String name = String.valueOf(row.get(1));
+            if ("table".equals(kind)) {
+                String sql = row.get(4) instanceof String s ? s : null;
+                tableSql.put(name, sql);
+                if (!tableSqlValid(sql, name)) {
+                    addError(errors, "table " + name + " schema SQL is invalid");
+                }
+                if (root == 0) {
+                    continue;
+                }
+                Map<Long, List<Object>> rows = new LinkedHashMap<>();
+                walker.walkTable(root, true, rows);
+                tableRows.put(name, rows);
+                // Affinity type checks mirroring integrity_check: TEXT columns must
+                // not hold numeric values; numeric-affinity columns must not hold
+                // text that converts to a number.
+                List<ColDef> defs = parseTableColumnDefs(sql);
+                if (defs != null) {
+                    for (Map.Entry<Long, List<Object>> e : rows.entrySet()) {
+                        List<Object> vals = e.getValue();
+                        for (int ci = 0; ci < Math.min(vals.size(), defs.size()); ci++) {
+                            Object v = vals.get(ci);
+                            String aff = defs.get(ci).affinity();
+                            if ("TEXT".equals(aff) && v instanceof Number) {
+                                addError(errors, "NUMERIC value in " + name + "." + defs.get(ci).name());
+                            } else if (("INTEGER".equals(aff) || "REAL".equals(aff) || "NUMERIC".equals(aff))
+                                    && v instanceof String str && isNumericText(str)) {
+                                addError(errors, "TEXT value in " + name + "." + defs.get(ci).name());
+                            }
+                        }
+                    }
+                }
             } else {
-                strictWalkTable(data, pageSize, usable, pageCount, root, visited, errors, null);
+                if (root == 0) {
+                    continue;
+                }
+                String idxSql = row.get(4) instanceof String s ? s : null;
+                if (idxSql == null || !indexSqlValid(idxSql, name, String.valueOf(row.get(2)))) {
+                    addError(errors, "index " + name + " schema SQL is invalid");
+                }
+                List<List<Object>> indexRecords = new ArrayList<>();
+                walker.walkIndex(root, true, indexRecords);
+                // Keys must be in strictly increasing record order.
+                for (int i = 1; i < indexRecords.size(); i++) {
+                    if (compareDecodedRecords(indexRecords.get(i - 1), indexRecords.get(i)) >= 0) {
+                        addError(errors, "index " + name + " keys out of order at record " + i);
+                        break;
+                    }
+                }
+                crossCheckIndex(name, String.valueOf(row.get(2)),
+                        row.get(4) instanceof String s ? s : null,
+                        tableRows.get(String.valueOf(row.get(2))),
+                        tableSql.get(String.valueOf(row.get(2))),
+                        indexRecords, errors);
             }
         }
 
-        Set<Integer> freelist = collectFreelistPages(data, pageSize, usable, pageCount, errors);
+        Set<Integer> freelist = collectFreelistPages(data, pageSize, walker.usable, pageCount, errors);
         for (int p = 1; p <= pageCount; p++) {
-            boolean inTree = visited.contains(p);
+            boolean inTree = walker.visited.contains(p);
             boolean inFreelist = freelist.contains(p);
             if (inTree && inFreelist) {
                 addError(errors, "page " + p + " is both in a b-tree and on the freelist");
@@ -593,6 +1040,108 @@ public class DatabaseRecovery {
             }
         }
         return errors;
+    }
+
+    private static void crossCheckIndex(String indexName, String tableName, String indexSql,
+                                        Map<Long, List<Object>> rows, String tableSql,
+                                        List<List<Object>> actualRecords, List<String> errors) {
+        if (rows == null) {
+            addError(errors, "index " + indexName + " table " + tableName + " not walked");
+            return;
+        }
+        if (tableSql != null && tableSql.toUpperCase(java.util.Locale.ROOT).contains("WITHOUT ROWID")) {
+            addError(errors, "index " + indexName + " on WITHOUT ROWID table not accepted by fast path");
+            return;
+        }
+        List<String> indexCols = parseIndexColumns(indexSql);
+        List<String> tableCols = parseTableColumns(tableSql);
+        if (indexCols == null || tableCols == null) {
+            addError(errors, "index " + indexName + " columns cannot be parsed for cross-check");
+            return;
+        }
+        Map<String, Integer> expected = new HashMap<>();
+        for (Map.Entry<Long, List<Object>> e : rows.entrySet()) {
+            List<Object> key = new ArrayList<>();
+            for (String col : indexCols) {
+                if ("rowid".equalsIgnoreCase(col)) {
+                    key.add(e.getKey());
+                    continue;
+                }
+                int idx = -1;
+                for (int i = 0; i < tableCols.size(); i++) {
+                    if (tableCols.get(i).equalsIgnoreCase(col)) idx = i;
+                }
+                if (idx < 0 || idx >= e.getValue().size()) {
+                    addError(errors, "index " + indexName + " column " + col + " missing in table " + tableName);
+                    return;
+                }
+                key.add(e.getValue().get(idx));
+            }
+            key.add(e.getKey());
+            expected.merge(canonRecord(key), 1, Integer::sum);
+        }
+        Map<String, Integer> actual = new HashMap<>();
+        for (List<Object> rec : actualRecords) {
+            actual.merge(canonRecord(rec), 1, Integer::sum);
+        }
+        if (!expected.equals(actual)) {
+            addError(errors, "index " + indexName + " does not match table " + tableName
+                    + " (expected " + expected.size() + " distinct keys, found " + actual.size() + ")");
+        }
+    }
+
+    private static String canonValue(Object v) {
+        if (v == null) return "0:";
+        if (v instanceof Long l) return "1:" + l;
+        if (v instanceof Double d) return "2:" + Double.doubleToRawLongBits(d);
+        if (v instanceof String s) return "3:" + s.length() + ":" + s;
+        if (v instanceof byte[] b) return "4:" + HexFormat.of().formatHex(b);
+        return "5:" + v;
+    }
+
+    private static String canonRecord(List<Object> values) {
+        StringBuilder sb = new StringBuilder();
+        for (Object v : values) {
+            sb.append(canonValue(v)).append('\u0001');
+        }
+        return sb.toString();
+    }
+
+    private static int compareValue(Object a, Object b) {
+        int ca = a == null ? 0 : (a instanceof Number ? 1 : (a instanceof String ? 2 : 3));
+        int cb = b == null ? 0 : (b instanceof Number ? 1 : (b instanceof String ? 2 : 3));
+        if (ca != cb) return Integer.compare(ca, cb);
+        if (ca == 0) return 0;
+        if (ca == 1) {
+            if (a instanceof Double || b instanceof Double) {
+                return Double.compare(((Number) a).doubleValue(), ((Number) b).doubleValue());
+            }
+            return Long.compare(((Number) a).longValue(), ((Number) b).longValue());
+        }
+        if (ca == 2) {
+            byte[] ba = ((String) a).getBytes(StandardCharsets.UTF_8);
+            byte[] bb = ((String) b).getBytes(StandardCharsets.UTF_8);
+            return compareBytesUnsigned(ba, bb);
+        }
+        return compareBytesUnsigned((byte[]) a, (byte[]) b);
+    }
+
+    private static int compareBytesUnsigned(byte[] a, byte[] b) {
+        int n = Math.min(a.length, b.length);
+        for (int i = 0; i < n; i++) {
+            int c = Integer.compare(a[i] & 0xFF, b[i] & 0xFF);
+            if (c != 0) return c;
+        }
+        return Integer.compare(a.length, b.length);
+    }
+
+    private static int compareDecodedRecords(List<Object> a, List<Object> b) {
+        int n = Math.min(a.size(), b.size());
+        for (int i = 0; i < n; i++) {
+            int c = compareValue(a.get(i), b.get(i));
+            if (c != 0) return c;
+        }
+        return Integer.compare(a.size(), b.size());
     }
 
     private static Set<Integer> collectFreelistPages(byte[] data, int pageSize, int usable,
@@ -628,217 +1177,6 @@ public class DatabaseRecovery {
         return pages;
     }
 
-    private static int strictContentStart(byte[] data, int pageBase, int hdrOff, int pageSize) {
-        int raw = getUShort(data, pageBase + hdrOff + 5);
-        return (raw == 0 && pageSize == 65536) ? 65536 : raw;
-    }
-
-    private static void strictWalkTable(byte[] data, int pageSize, int usable, int pageCount,
-                                        int pageNo, Set<Integer> visited, List<String> errors,
-                                        List<List<Object>> collectRows) {
-        if (pageNo < 1 || pageNo > pageCount) {
-            addError(errors, "page number " + pageNo + " out of range");
-            return;
-        }
-        if (!visited.add(pageNo)) {
-            addError(errors, "page " + pageNo + " referenced more than once");
-            return;
-        }
-        int base = (pageNo - 1) * pageSize;
-        int hdrOff = pageNo == 1 ? HEADER_SIZE : 0;
-        int type = data[base + hdrOff] & 0xFF;
-        boolean interior = type == 0x05;
-        boolean leaf = type == 0x0D;
-        if (!interior && !leaf) {
-            addError(errors, "page " + pageNo + " has type " + type + " (expected table interior/leaf)");
-            return;
-        }
-        int headerLen = interior ? 12 : 8;
-        int numCells = getUShort(data, base + hdrOff + 3);
-        int contentStart = strictContentStart(data, base, hdrOff, pageSize);
-        int pointerEnd = hdrOff + headerLen + numCells * 2;
-        if (pointerEnd > usable) {
-            addError(errors, "page " + pageNo + " cell pointer array overflows page");
-            return;
-        }
-        if (contentStart < pointerEnd || contentStart > usable) {
-            addError(errors, "page " + pageNo + " content start " + contentStart + " out of bounds");
-            return;
-        }
-        if (interior) {
-            int rightmost = getInt(data, base + hdrOff + 8);
-            if (rightmost < 1 || rightmost > pageCount) {
-                addError(errors, "page " + pageNo + " rightmost child " + rightmost + " out of range");
-            }
-            for (int i = 0; i < numCells; i++) {
-                int ptr = getUShort(data, base + hdrOff + headerLen + i * 2);
-                if (ptr < contentStart || ptr >= usable) {
-                    addError(errors, "page " + pageNo + " cell " + i + " pointer " + ptr + " out of bounds");
-                    continue;
-                }
-                int pos = base + ptr + 4;
-                VarInt key = readVarInt(data, pos, base + usable);
-                if (key == null) {
-                    addError(errors, "page " + pageNo + " cell " + i + " has unreadable key");
-                    continue;
-                }
-                strictWalkTable(data, pageSize, usable, pageCount,
-                        getInt(data, base + ptr), visited, errors, collectRows);
-            }
-            if (rightmost >= 1 && rightmost <= pageCount) {
-                strictWalkTable(data, pageSize, usable, pageCount, rightmost, visited, errors, collectRows);
-            }
-            return;
-        }
-        // leaf table
-        for (int i = 0; i < numCells; i++) {
-            int ptr = getUShort(data, base + hdrOff + headerLen + i * 2);
-            if (ptr < contentStart || ptr >= usable) {
-                addError(errors, "page " + pageNo + " cell " + i + " pointer " + ptr + " out of bounds");
-                continue;
-            }
-            String ctx = "page " + pageNo + " cell " + i;
-            int pos = base + ptr;
-            VarInt payloadSize = readVarInt(data, pos, base + usable);
-            if (payloadSize == null || payloadSize.value() < 0 || payloadSize.value() > data.length) {
-                addError(errors, ctx + ": invalid payload size");
-                continue;
-            }
-            pos = payloadSize.next();
-            VarInt rowid = readVarInt(data, pos, base + usable);
-            if (rowid == null) {
-                addError(errors, ctx + ": unreadable rowid");
-                continue;
-            }
-            byte[] payload = strictAssemble(data, pageSize, usable, pageCount, payloadSize.value(),
-                    rowid.next(), base, false, visited, errors, ctx);
-            if (payload != null && collectRows != null) {
-                List<Object> values = decodeRecord(payload);
-                if (values == null) {
-                    addError(errors, ctx + " record does not decode");
-                } else {
-                    collectRows.add(values);
-                }
-            }
-        }
-    }
-
-    private static void strictWalkIndex(byte[] data, int pageSize, int usable, int pageCount,
-                                        int pageNo, Set<Integer> visited, List<String> errors) {
-        if (pageNo < 1 || pageNo > pageCount) {
-            addError(errors, "index page number " + pageNo + " out of range");
-            return;
-        }
-        if (!visited.add(pageNo)) {
-            addError(errors, "index page " + pageNo + " referenced more than once");
-            return;
-        }
-        int base = (pageNo - 1) * pageSize;
-        int hdrOff = pageNo == 1 ? HEADER_SIZE : 0;
-        int type = data[base + hdrOff] & 0xFF;
-        boolean interior = type == 0x02;
-        boolean leaf = type == 0x0A;
-        if (!interior && !leaf) {
-            addError(errors, "index page " + pageNo + " has type " + type + " (expected index interior/leaf)");
-            return;
-        }
-        int headerLen = interior ? 12 : 8;
-        int numCells = getUShort(data, base + hdrOff + 3);
-        int contentStart = strictContentStart(data, base, hdrOff, pageSize);
-        int pointerEnd = hdrOff + headerLen + numCells * 2;
-        if (pointerEnd > usable) {
-            addError(errors, "index page " + pageNo + " cell pointer array overflows page");
-            return;
-        }
-        if (contentStart < pointerEnd || contentStart > usable) {
-            addError(errors, "index page " + pageNo + " content start " + contentStart + " out of bounds");
-            return;
-        }
-        if (interior) {
-            int rightmost = getInt(data, base + hdrOff + 8);
-            if (rightmost < 1 || rightmost > pageCount) {
-                addError(errors, "index page " + pageNo + " rightmost child " + rightmost + " out of range");
-            }
-            for (int i = 0; i < numCells; i++) {
-                int ptr = getUShort(data, base + hdrOff + headerLen + i * 2);
-                String ctx = "index page " + pageNo + " cell " + i;
-                if (ptr < contentStart || ptr >= usable) {
-                    addError(errors, ctx + " pointer " + ptr + " out of bounds");
-                    continue;
-                }
-                int child = getInt(data, base + ptr);
-                VarInt sepSize = readVarInt(data, base + ptr + 4, base + usable);
-                if (sepSize == null || sepSize.value() < 0 || sepSize.value() > data.length) {
-                    addError(errors, ctx + ": invalid separator size");
-                    continue;
-                }
-                strictAssemble(data, pageSize, usable, pageCount, sepSize.value(), sepSize.next(),
-                        base, true, visited, errors, ctx);
-                strictWalkIndex(data, pageSize, usable, pageCount, child, visited, errors);
-            }
-            if (rightmost >= 1 && rightmost <= pageCount) {
-                strictWalkIndex(data, pageSize, usable, pageCount, rightmost, visited, errors);
-            }
-            return;
-        }
-        for (int i = 0; i < numCells; i++) {
-            int ptr = getUShort(data, base + hdrOff + headerLen + i * 2);
-            String ctx = "index page " + pageNo + " cell " + i;
-            if (ptr < contentStart || ptr >= usable) {
-                addError(errors, ctx + " pointer " + ptr + " out of bounds");
-                continue;
-            }
-            VarInt payloadSize = readVarInt(data, base + ptr, base + usable);
-            if (payloadSize == null || payloadSize.value() < 0 || payloadSize.value() > data.length) {
-                addError(errors, ctx + ": invalid payload size");
-                continue;
-            }
-            strictAssemble(data, pageSize, usable, pageCount, payloadSize.value(), payloadSize.next(),
-                    base, true, visited, errors, ctx);
-        }
-    }
-
-    /** Strict payload assembly for validation; returns null (with an error recorded) on any problem. */
-    private static byte[] strictAssemble(byte[] data, int pageSize, int usable, int pageCount,
-                                         long p, int payloadPos, int cellBase, boolean index,
-                                         Set<Integer> visited, List<String> errors, String ctx) {
-        int pos = payloadPos;
-        int local = localPayloadSize(p, usable, index);
-        long localEnd = (long) pos + local + (p > local ? 4 : 0);
-        if (localEnd > cellBase + usable) {
-            addError(errors, ctx + ": local payload overflows page");
-            return null;
-        }
-        byte[] out = new byte[(int) p];
-        System.arraycopy(data, pos, out, 0, local);
-        if (p == local) {
-            return out;
-        }
-        int current = getInt(data, pos + local);
-        long remaining = p - local;
-        int copied = local;
-        Set<Integer> chainSeen = new HashSet<>();
-        while (remaining > 0) {
-            if (current < 2 || current > pageCount || visited.contains(current) || !chainSeen.add(current)) {
-                addError(errors, ctx + ": invalid overflow page " + current);
-                return null;
-            }
-            visited.add(current);
-            int obase = (current - 1) * pageSize;
-            int next = getInt(data, obase);
-            int take = (int) Math.min(remaining, usable - 4L);
-            System.arraycopy(data, obase + 4, out, copied, take);
-            copied += take;
-            remaining -= take;
-            current = next;
-        }
-        if (current != 0) {
-            addError(errors, ctx + ": overflow chain longer than payload");
-            return null;
-        }
-        return out;
-    }
-
     private static List<Object> decodeRecord(byte[] payload) {
         VarInt headerSize = readVarInt(payload, 0, payload.length);
         if (headerSize == null || headerSize.value() <= 0 || headerSize.value() > payload.length) {
@@ -857,10 +1195,10 @@ public class DatabaseRecovery {
         long body = 0;
         int[] sizes = new int[types.size()];
         for (int i = 0; i < types.size(); i++) {
-            int s = serialTypeSize(types.get(i));
-            if (s < 0) return null;
-            sizes[i] = s;
-            body += s;
+            int sz = serialTypeSize(types.get(i));
+            if (sz < 0) return null;
+            sizes[i] = sz;
+            body += sz;
         }
         if (headerEnd + body > payload.length) return null;
         List<Object> values = new ArrayList<>(types.size());
@@ -870,6 +1208,31 @@ public class DatabaseRecovery {
             if (v == INVALID) return null;
             values.add(v);
             at += sizes[i];
+        }
+        return values;
+    }
+
+    private static List<Object> decodeRecordStrict(byte[] payload) {
+        List<Object> values = decodeRecord(payload);
+        if (values == null) {
+            return null;
+        }
+        // Recompute exact body length: header + serial sizes must fill the payload exactly.
+        VarInt headerSize = readVarInt(payload, 0, payload.length);
+        if (headerSize == null) return null;
+        long headerEnd = headerSize.value();
+        int offset = headerSize.next();
+        long body = 0;
+        while (offset < headerEnd) {
+            VarInt t = readVarInt(payload, offset, (int) headerEnd);
+            if (t == null) return null;
+            int s = serialTypeSize((int) t.value());
+            if (s < 0) return null;
+            body += s;
+            offset = t.next();
+        }
+        if (headerEnd + body != payload.length) {
+            return null;
         }
         return values;
     }
@@ -1088,12 +1451,51 @@ public class DatabaseRecovery {
                 }
                 long skippedPages = walker.pagesSkipped - pagesBefore;
                 long skipped = rowsSkipped[0];
+                if (entry.name() == null || entry.name().isBlank()) {
+                    warnings.add("skipped table with blank name (root " + entry.rootPage() + ")");
+                    stats.add(new TableStat(entry.name(), 0, skipped + salvaged.size(), skippedPages));
+                    continue;
+                }
+                // Schema sanitization: preserve the original SQL only when it
+                // validates; otherwise regenerate a bare CREATE TABLE (no types,
+                // constraints or STRICT), which accepts any salvaged value types.
+                List<ColDef> origDefs = parseTableColumnDefs(entry.sql());
+                boolean useOriginal = tableSqlValid(entry.sql(), entry.name());
+                String rebuiltSql;
+                List<ColDef> effectiveDefs;
+                if (useOriginal) {
+                    rebuiltSql = entry.sql();
+                    effectiveDefs = origDefs;
+                } else {
+                    warnings.add("regenerated schema for table " + entry.name() + " (original SQL invalid)");
+                    int arity = salvaged.stream().mapToInt(r -> r.columns().size()).max().orElse(0);
+                    List<ColDef> bare = new ArrayList<>();
+                    if (origDefs != null) {
+                        for (ColDef d : origDefs) {
+                            bare.add(new ColDef(d.name(), "BLOB"));
+                        }
+                    }
+                    while (bare.size() < arity) {
+                        bare.add(new ColDef("c" + bare.size(), "BLOB"));
+                    }
+                    if (bare.isEmpty()) {
+                        bare.add(new ColDef("c0", "BLOB"));
+                    }
+                    StringBuilder sb = new StringBuilder("CREATE TABLE ");
+                    sb.append(quoteIdent(entry.name())).append('(');
+                    for (int i = 0; i < bare.size(); i++) {
+                        if (i > 0) sb.append(", ");
+                        sb.append(quoteIdent(bare.get(i).name()));
+                    }
+                    sb.append(')');
+                    rebuiltSql = sb.toString();
+                    effectiveDefs = bare;
+                }
                 int newRoot;
                 try {
                     newRoot = writer.createTableRoot();
                     writer.insertRowWithId(1, entry.rowId(),
-                            List.of("table", entry.name(), entry.tblName(), (long) newRoot,
-                                    entry.sql() == null ? "" : entry.sql()));
+                            List.of("table", entry.name(), entry.tblName(), (long) newRoot, rebuiltSql));
                 } catch (RuntimeException e) {
                     warnings.add("could not recreate table " + entry.name() + ": " + e.getMessage());
                     stats.add(new TableStat(entry.name(), 0, skipped + salvaged.size(), skippedPages));
@@ -1104,16 +1506,18 @@ public class DatabaseRecovery {
                 List<BTreeReader.Row> converted = new ArrayList<>();
                 long recovered = 0;
                 for (SalvagedRow row : salvaged) {
+                    List<Object> coerced = coerceRow(row.columns(), effectiveDefs);
                     try {
-                        writer.insertRowWithId(newRoot, row.rowId(), row.columns());
+                        writer.insertRowWithId(newRoot, row.rowId(), coerced);
                         recovered++;
-                        converted.add(new BTreeReader.Row(row.rowId(), row.columns()));
+                        converted.add(new BTreeReader.Row(row.rowId(), coerced));
                     } catch (RuntimeException e) {
                         skipped++;
                     }
                 }
                 rowsByTable.put(entry.name(), converted);
-                columnsByTable.put(entry.name(), parseTableColumns(entry.sql()));
+                columnsByTable.put(entry.name(),
+                        effectiveDefs == null ? null : effectiveDefs.stream().map(ColDef::name).toList());
                 totalRows += recovered;
                 stats.add(new TableStat(entry.name(), recovered, skipped, skippedPages));
             }
@@ -1126,10 +1530,16 @@ public class DatabaseRecovery {
                     warnings.add("skipped auto-index " + entry.name() + " (no SQL text to rebuild from)");
                     continue;
                 }
+                if (!indexSqlValid(entry.sql(), entry.name(), entry.tblName())) {
+                    warnings.add("skipped index " + entry.name() + " (original SQL invalid)");
+                    continue;
+                }
                 List<BTreeReader.Row> rows = rowsByTable.get(entry.tblName());
                 List<String> indexCols = parseIndexColumns(entry.sql());
                 List<String> tableCols = columnsByTable.get(entry.tblName());
-                if (rows == null || indexCols == null || tableCols == null) {
+                boolean colsOk = tableCols != null && indexCols != null && indexCols.stream()
+                        .allMatch(ic -> tableCols.stream().anyMatch(tc -> tc.equalsIgnoreCase(ic)));
+                if (rows == null || !colsOk) {
                     warnings.add("skipped index " + entry.name() + " (table or columns unavailable)");
                     continue;
                 }
@@ -1174,6 +1584,39 @@ public class DatabaseRecovery {
         return null;
     }
 
+    private static int matchingParenEnd(String sql, int openPos) {
+        int depth = 0;
+        for (int i = openPos; i < sql.length(); i++) {
+            char ch = sql.charAt(i);
+            if (ch == '(') depth++;
+            if (ch == ')') {
+                depth--;
+                if (depth == 0) {
+                    return i;
+                }
+            }
+        }
+        return -1;
+    }
+
+    private static boolean trailingAfterParenOk(String sql, int openPos) {
+        int end = matchingParenEnd(sql, openPos);
+        if (end < 0) return false;
+        String rest = sql.substring(end + 1).trim();
+        return rest.isEmpty() || rest.equals(";");
+    }
+
+    private static boolean isIdentToken(String tok) {
+        if (tok.length() >= 2) {
+            char f = tok.charAt(0);
+            char l = tok.charAt(tok.length() - 1);
+            if ((f == '"' && l == '"') || (f == '`' && l == '`') || (f == '[' && l == ']')) {
+                return true;
+            }
+        }
+        return tok.matches("[A-Za-z_][A-Za-z0-9_$]*");
+    }
+
     private static java.util.List<String> splitTopLevel(String content) {
         java.util.List<String> parts = new java.util.ArrayList<>();
         int depth = 0;
@@ -1202,6 +1645,173 @@ public class DatabaseRecovery {
             }
         }
         return t;
+    }
+
+    private record ColDef(String name, String affinity) {}
+
+    private static String affinityOf(String declaredRestUpper) {
+        if (declaredRestUpper.contains("INT")) return "INTEGER";
+        if (declaredRestUpper.contains("CHAR") || declaredRestUpper.contains("CLOB")
+                || declaredRestUpper.contains("TEXT")) return "TEXT";
+        if (declaredRestUpper.contains("BLOB") || declaredRestUpper.isBlank()) return "BLOB";
+        if (declaredRestUpper.contains("REAL") || declaredRestUpper.contains("FLOA")
+                || declaredRestUpper.contains("DOUB")) return "REAL";
+        return "NUMERIC";
+    }
+
+    private static List<ColDef> parseTableColumnDefs(String sql) {
+        if (sql == null) return null;
+        int open = sql.indexOf('(');
+        if (open < 0) return null;
+        String content = matchingParenContent(sql, open);
+        if (content == null) return null;
+        List<ColDef> cols = new ArrayList<>();
+        for (String def : splitTopLevel(content)) {
+            String trimmed = def.trim();
+            if (trimmed.isEmpty()) continue;
+            String upper = trimmed.toUpperCase(java.util.Locale.ROOT);
+            if (upper.startsWith("CONSTRAINT") || upper.startsWith("PRIMARY")
+                    || upper.startsWith("FOREIGN") || upper.startsWith("UNIQUE")
+                    || upper.startsWith("CHECK") || upper.startsWith("KEY")) {
+                continue;
+            }
+            String[] parts = trimmed.split("\s+", 2);
+            if (!isIdentToken(parts[0])) return null;
+            String rest = parts.length > 1 ? parts[1].toUpperCase(java.util.Locale.ROOT) : "";
+            cols.add(new ColDef(stripQuotes(parts[0]), affinityOf(rest)));
+        }
+        return cols.isEmpty() ? null : cols;
+    }
+
+    private static boolean sqlLooksPlain(String sql) {
+        if (sql == null) return false;
+        String upper = sql.toUpperCase(java.util.Locale.ROOT);
+        return !upper.contains("WITHOUT ROWID")
+                && !upper.matches("(?s).*\\bSTRICT\\b.*")
+                && !upper.matches("(?s).*\\bCHECK\\s*\\(.*")
+                && !upper.contains("GENERATED")
+                && !upper.contains("FOREIGN KEY")
+                && !upper.contains("REFERENCES");
+    }
+
+    /** Reads one SQL identifier token at/after {@code pos}; returns {token, nextPos} or null. */
+    private static String[] readSqlToken(String sql, int pos) {
+        int i = pos;
+        while (i < sql.length() && Character.isWhitespace(sql.charAt(i))) i++;
+        if (i >= sql.length()) return null;
+        char ch = sql.charAt(i);
+        if (ch == '"' || ch == '`' || ch == '\'' || ch == '[') {
+            char close = ch == '[' ? ']' : ch;
+            int end = sql.indexOf(close, i + 1);
+            if (end < 0) return null;
+            return new String[]{sql.substring(i + 1, end), String.valueOf(end + 1)};
+        }
+        int j = i;
+        while (j < sql.length() && (Character.isLetterOrDigit(sql.charAt(j)) || sql.charAt(j) == '_')) j++;
+        if (j == i) return null;
+        return new String[]{sql.substring(i, j), String.valueOf(j)};
+    }
+
+    private static int skipSqlKeywords(String sql, int pos, String... keywords) {
+        int at = pos;
+        for (String kw : keywords) {
+            int save = at;
+            while (at < sql.length() && Character.isWhitespace(sql.charAt(at))) at++;
+            if (sql.regionMatches(true, at, kw, 0, kw.length())
+                    && (at + kw.length() >= sql.length() || !Character.isLetterOrDigit(sql.charAt(at + kw.length())))) {
+                at += kw.length();
+            } else {
+                at = save;
+                break;
+            }
+        }
+        return at;
+    }
+
+    private static boolean tableSqlValid(String sql, String entryName) {
+        if (!sqlLooksPlain(sql)) return false;
+        int at = skipSqlKeywords(sql, 0, "CREATE", "TABLE");
+        if (at == 0) return false;
+        at = skipSqlKeywords(sql, at, "IF", "NOT", "EXISTS");
+        String[] tok = readSqlToken(sql, at);
+        if (tok == null || !tok[0].equalsIgnoreCase(entryName)) return false;
+        int nameEnd = Integer.parseInt(tok[1]);
+        int j = nameEnd;
+        while (j < sql.length() && Character.isWhitespace(sql.charAt(j))) j++;
+        if (j >= sql.length() || sql.charAt(j) != '(') return false;
+        if (!trailingAfterParenOk(sql, j)) return false;
+        return parseTableColumnDefs(sql) != null;
+    }
+
+    private static boolean indexSqlValid(String sql, String entryName, String tblName) {
+        if (!sqlLooksPlain(sql)) return false;
+        int at = skipSqlKeywords(sql, 0, "CREATE");
+        if (at == 0) return false;
+        int afterUnique = skipSqlKeywords(sql, at, "UNIQUE");
+        at = skipSqlKeywords(sql, afterUnique > at ? afterUnique : at, "INDEX");
+        if (at == 0) return false;
+        at = skipSqlKeywords(sql, at, "IF", "NOT", "EXISTS");
+        String[] nameTok = readSqlToken(sql, at);
+        if (nameTok == null || !nameTok[0].equalsIgnoreCase(entryName)) return false;
+        at = skipSqlKeywords(sql, Integer.parseInt(nameTok[1]), "ON");
+        String[] tblTok = readSqlToken(sql, at);
+        if (tblTok == null || !tblTok[0].equalsIgnoreCase(tblName)) return false;
+        int tblEnd = Integer.parseInt(tblTok[1]);
+        int j = tblEnd;
+        while (j < sql.length() && Character.isWhitespace(sql.charAt(j))) j++;
+        if (j >= sql.length() || sql.charAt(j) != '(') return false;
+        if (!trailingAfterParenOk(sql, j)) return false;
+        return parseIndexColumns(sql) != null;
+    }
+
+    private static String quoteIdent(String ident) {
+        return "\"" + ident.replace("\"", "\"\"") + "\"";
+    }
+
+    private static boolean isNumericText(String text) {
+        String t = text.trim();
+        if (t.isEmpty()) return false;
+        return t.matches("[+-]?(\\d+(\\.\\d*)?|\\.\\d+)([eE][+-]?\\d+)?")
+                || t.matches("[+-]?0[xX][0-9a-fA-F]+");
+    }
+
+    /** Coerce salvaged values to the affinity of the rebuilt table's columns (identity for bare regenerated schemas). */
+    private static List<Object> coerceRow(List<Object> columns, List<ColDef> defs) {
+        if (defs == null) return columns;
+        List<Object> out = new ArrayList<>(columns);
+        for (int i = 0; i < Math.min(out.size(), defs.size()); i++) {
+            Object v = out.get(i);
+            String aff = defs.get(i).affinity();
+            if (v == null || "BLOB".equals(aff)) {
+                continue;
+            }
+            if ("TEXT".equals(aff)) {
+                if (v instanceof Long || v instanceof Double) {
+                    out.set(i, String.valueOf(v));
+                }
+            } else { // INTEGER / REAL / NUMERIC
+                if (v instanceof String str && isNumericText(str)) {
+                    String t = str.trim();
+                    Object num;
+                    try {
+                        num = Long.parseLong(t);
+                    } catch (NumberFormatException notLong) {
+                        try {
+                            num = Double.parseDouble(t);
+                        } catch (NumberFormatException notDouble) {
+                            continue;
+                        }
+                    }
+                    if ("REAL".equals(aff) && num instanceof Number n) {
+                        num = n.doubleValue();
+                    }
+                    out.set(i, num);
+                } else if ("REAL".equals(aff) && v instanceof Long l) {
+                    out.set(i, l.doubleValue());
+                }
+            }
+        }
+        return out;
     }
 
     private static List<String> parseTableColumns(String sql) {
@@ -1241,8 +1851,15 @@ public class DatabaseRecovery {
             if (trimmed.isEmpty() || trimmed.contains("(")) {
                 return null; // expression index: cannot rebuild from rows alone
             }
-            String first = trimmed.split("\\s+", 2)[0];
-            cols.add(stripQuotes(first));
+            String[] parts = trimmed.split("\s+");
+            if (parts.length > 2 || (parts.length == 2
+                    && !"ASC".equalsIgnoreCase(parts[1]) && !"DESC".equalsIgnoreCase(parts[1]))) {
+                return null;
+            }
+            if (!isIdentToken(parts[0])) {
+                return null;
+            }
+            cols.add(stripQuotes(parts[0]));
         }
         return cols.isEmpty() ? null : cols;
     }
