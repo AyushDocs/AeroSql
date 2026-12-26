@@ -21,7 +21,12 @@ jobs:
         cache: maven
     - name: Build with Maven
       run: mvn -B package --file pom.xml
+    # Compatibility/overflow tests shell out to the real sqlite3 binary; fail in CI if it is missing.
+    - name: Install sqlite3 CLI
+      run: sudo apt-get update && sudo apt-get install -y sqlite3
     - name: Run Tests with coverage
+      env:
+        REQUIRE_SQLITE3: "true"
       run: mvn -B -Pcoverage test
     - name: Check coverage floor (60% line)
       run: |

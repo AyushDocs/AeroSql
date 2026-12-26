@@ -58,7 +58,7 @@ public class SelectCommand implements Command {
 
     private CommandResult executeSelect(CommandContext context, SelectStatement select) {
         String tableName = select.table();
-        TableSchema schema = TableSchema.resolve(context.reader(), tableName);
+        TableSchema schema = context.database().resolveSchema(context.reader(), tableName);
         int rootPage = schema.rootPage();
         List<String> tableColumns = schema.columns();
 
@@ -68,6 +68,7 @@ public class SelectCommand implements Command {
         IndexPlan plan = planIndex(schema, candidate);
 
         List<BTreeReader.Row> dataRows;
+        boolean alreadyFiltered = false;
         if (plan != null) {
             byte[] key = context.writer().encodeRecord(List.of(plan.value()));
             List<Long> rowIds = context.reader().searchIndex(plan.rootPage(), key, 1, plan.operator());
@@ -78,14 +79,27 @@ public class SelectCommand implements Command {
             }
             matched.sort(Comparator.comparingLong(BTreeReader.Row::rowId));
             dataRows = matched;
+        } else if (canPushWindow(select)) {
+            // No sorting/distinct: stream the scan and stop once offset+limit
+            // matching rows have been collected, instead of reading the whole table.
+            long need = (select.offset() == null ? 0L : Math.max(0L, select.offset())) + select.limit();
+            int maxMatches = need >= Integer.MAX_VALUE ? Integer.MAX_VALUE : (int) need;
+            dataRows = context.reader().readTableMatching(rootPage,
+                    row -> ExprEvaluator.matches(where, row.rowId(), row.columns(), tableColumns), maxMatches);
+            alreadyFiltered = true;
         } else {
             dataRows = context.reader().readTable(rootPage);
         }
 
-        List<BTreeReader.Row> matched = new ArrayList<>();
-        for (BTreeReader.Row row : dataRows) {
-            if (ExprEvaluator.matches(where, row.rowId(), row.columns(), tableColumns)) {
-                matched.add(row);
+        List<BTreeReader.Row> matched;
+        if (alreadyFiltered) {
+            matched = new ArrayList<>(dataRows);
+        } else {
+            matched = new ArrayList<>();
+            for (BTreeReader.Row row : dataRows) {
+                if (ExprEvaluator.matches(where, row.rowId(), row.columns(), tableColumns)) {
+                    matched.add(row);
+                }
             }
         }
 
@@ -107,13 +121,25 @@ public class SelectCommand implements Command {
 
         ConsoleTable table = new ConsoleTable(headers);
         for (BTreeReader.Row row : window) {
-            table.addRow(projectKey(row, columnIndexes, allColumns));
+            List<Object> projected = projectKey(row, columnIndexes, allColumns);
+            if (projected.size() > headers.size()) {
+                throw new personal.projects.sqlite.exceptions.DatabaseCorruptionException(-1,
+                        "row column count (" + projected.size() + ") exceeds schema column count ("
+                                + headers.size() + ")");
+            }
+            table.addRow(projected);
         }
 
         if (window.isEmpty()) {
             return CommandResult.success("Empty set.");
         }
         return CommandResult.success(table.format());
+    }
+
+    private static boolean canPushWindow(SelectStatement select) {
+        return !select.distinct()
+                && (select.orderBy() == null || select.orderBy().isEmpty())
+                && select.limit() != null && select.limit() > 0;
     }
 
     private static List<BTreeReader.Row> distinctRows(List<BTreeReader.Row> rows,

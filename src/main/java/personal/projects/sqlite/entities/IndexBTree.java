@@ -37,6 +37,7 @@ final class IndexBTree {
         List<Object> fullKey = new ArrayList<>(keyValues);
         fullKey.add(rowId);
         byte[] newRecord = RecordCodec.encodeRecord(fullKey);
+        pages.checkPayloadLimit(newRecord);
 
         List<byte[]> records = new ArrayList<>();
         collectIndexRecords(rootPage, records);
@@ -61,7 +62,9 @@ final class IndexBTree {
                 fullKey.add(idx >= 0 && idx < row.columns().size() ? row.columns().get(idx) : null);
             }
             fullKey.add(row.rowId());
-            records.add(RecordCodec.encodeRecord(fullKey));
+            byte[] record = RecordCodec.encodeRecord(fullKey);
+            pages.checkPayloadLimit(record);
+            records.add(record);
         }
         records.sort(RecordCodec::compareRecords);
         rebuildIndex(indexRootPage, records);
@@ -69,6 +72,12 @@ final class IndexBTree {
     }
 
     private record IndexEntry(int page, byte[] separator) {}
+
+    /** Length of an index-leaf cell as stored locally (payload varint + local bytes + overflow pointer when present). */
+    private int indexLeafCellLength(byte[] record) {
+        int local = pages.localPayloadSize(record.length, true);
+        return RecordCodec.varintLen(record.length) + local + (record.length > local ? 4 : 0);
+    }
 
     private static int indexOfColumn(List<String> columns, String name) {
         for (int i = 0; i < columns.size(); i++) {
@@ -84,8 +93,8 @@ final class IndexBTree {
             for (int off : pointers) {
                 SegmentReader r = new SegmentReader(pages.pageSlice(pageNo));
                 r.goTo(off);
-                int payloadSize = (int) r.readVarInt();
-                out.add(r.readNBytes(payloadSize));
+                long payloadSize = r.readVarInt();
+                out.add(pages.readPayload(r, payloadSize, true, pageNo, "index leaf cell").payload());
             }
             return;
         }
@@ -95,8 +104,8 @@ final class IndexBTree {
                 SegmentReader r = new SegmentReader(pages.pageSlice(pageNo));
                 r.goTo(off);
                 int childPage = r.readInt();
-                int keyLen = (int) r.readVarInt();
-                out.add(r.readNBytes(keyLen));
+                long keyLen = r.readVarInt();
+                out.add(pages.readPayload(r, keyLen, true, pageNo, "index interior cell").payload());
                 collectIndexRecords(childPage, out);
             }
             collectIndexRecords(pages.rightMostChild(pageNo), out);
@@ -106,6 +115,10 @@ final class IndexBTree {
     }
 
     private void rebuildIndex(int rootPage, List<byte[]> records) {
+        // Release overflow chains of the previous contents before writing fresh chains.
+        for (int head : pages.collectOverflowHeads(rootPage)) {
+            pages.freeOverflowChain(head);
+        }
         List<Integer> pool = new ArrayList<>();
         collectIndexPages(rootPage, pool);
         int buildRoot = buildNode(pool, records);
@@ -155,7 +168,7 @@ final class IndexBTree {
             long used = pages.headerLen(PageType.LEAF_INDEX);
             while (i < n) {
                 byte[] r = records.get(i);
-                long cellSize = RecordCodec.varintLen(r.length) + r.length;
+                long cellSize = indexLeafCellLength(r);
                 if (cellSize + 2 + used > pages.pageSize() && !group.isEmpty()) {
                     if (i == n - 1) {
                         byte[] lastCell = group.remove(group.size() - 1);
@@ -177,7 +190,7 @@ final class IndexBTree {
     private boolean recordsFitOneLeaf(List<byte[]> records) {
         long used = pages.headerLen(PageType.LEAF_INDEX);
         for (byte[] r : records) {
-            long cellSize = RecordCodec.varintLen(r.length) + r.length;
+            long cellSize = indexLeafCellLength(r);
             if (used > pages.headerLen(PageType.LEAF_INDEX) && cellSize + 2 + used > pages.pageSize()) return false;
             used += cellSize + 2;
         }
@@ -191,7 +204,7 @@ final class IndexBTree {
         for (int k = 0; k < children.size(); k++) {
             IndexEntry child = children.get(k);
             boolean isLast = k == children.size() - 1;
-            long cellSize = isLast ? 0 : 4 + RecordCodec.varintLen(child.separator().length) + child.separator().length;
+            long cellSize = isLast ? 0 : 4 + indexLeafCellLength(child.separator());
             long add = isLast ? 0 : cellSize + 2;
             if (!current.isEmpty() && used + add > pages.pageSize()) {
                 groups.add(current);
@@ -235,11 +248,20 @@ final class IndexBTree {
         int base = pageStart + hdr + pages.headerLen(PageType.LEAF_INDEX);
         for (int i = 0; i < records.size(); i++) {
             byte[] rec = records.get(i);
+            int local = pages.localPayloadSize(rec.length, true);
+            int firstOverflow = pages.writeOverflowChain(rec, local);
             byte[] sizeVar = RecordCodec.encodeVarInt(rec.length);
-            byte[] cell = new byte[sizeVar.length + rec.length];
+            byte[] cell = new byte[sizeVar.length + local + (rec.length > local ? 4 : 0)];
             int p = 0;
             for (byte b : sizeVar) cell[p++] = b;
-            for (byte b : rec) cell[p++] = b;
+            System.arraycopy(rec, 0, cell, p, local);
+            p += local;
+            if (rec.length > local) {
+                cell[p++] = (byte) (firstOverflow >>> 24);
+                cell[p++] = (byte) (firstOverflow >>> 16);
+                cell[p++] = (byte) (firstOverflow >>> 8);
+                cell[p++] = (byte) firstOverflow;
+            }
             int off = cs - cell.length;
             for (int j = 0; j < cell.length; j++) pages.buf().put(pageStart + off + j, cell[j]);
             pages.buf().putShort(base + i * 2, (short) off);
@@ -261,15 +283,24 @@ final class IndexBTree {
         for (int i = 0; i < numCells; i++) {
             IndexEntry child = children.get(i);
             byte[] sep = child.separator();
+            int local = pages.localPayloadSize(sep.length, true);
+            int firstOverflow = pages.writeOverflowChain(sep, local);
             byte[] keyVar = RecordCodec.encodeVarInt(sep.length);
-            byte[] cell = new byte[4 + keyVar.length + sep.length];
+            byte[] cell = new byte[4 + keyVar.length + local + (sep.length > local ? 4 : 0)];
             int p = 0;
             cell[p++] = (byte) (child.page() >>> 24);
             cell[p++] = (byte) (child.page() >>> 16);
             cell[p++] = (byte) (child.page() >>> 8);
             cell[p++] = (byte) child.page();
             for (byte b : keyVar) cell[p++] = b;
-            for (byte b : sep) cell[p++] = b;
+            System.arraycopy(sep, 0, cell, p, local);
+            p += local;
+            if (sep.length > local) {
+                cell[p++] = (byte) (firstOverflow >>> 24);
+                cell[p++] = (byte) (firstOverflow >>> 16);
+                cell[p++] = (byte) (firstOverflow >>> 8);
+                cell[p++] = (byte) firstOverflow;
+            }
             int off = cs - cell.length;
             for (int j = 0; j < cell.length; j++) pages.buf().put(pageStart + off + j, cell[j]);
             pages.buf().putShort(base + i * 2, (short) off);

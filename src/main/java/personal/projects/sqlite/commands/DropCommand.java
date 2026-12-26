@@ -69,6 +69,7 @@ public class DropCommand implements Command {
         }
         context.writer().deleteRows(1, doomed);
         freeTrees(context, droppedRoots);
+        context.database().invalidateSchema(drop.table());
         return CommandResult.success("Table " + drop.table() + " dropped.");
     }
 
@@ -89,6 +90,8 @@ public class DropCommand implements Command {
 
         context.writer().deleteRows(1, Set.of(indexEntry.rowId()));
         freeTrees(context, List.of((int) (long) indexEntry.columns().get(3)));
+        String indexTable = (String) indexEntry.columns().get(2);
+        context.database().invalidateSchema(indexTable);
         return CommandResult.success("Index " + drop.name() + " dropped.");
     }
 

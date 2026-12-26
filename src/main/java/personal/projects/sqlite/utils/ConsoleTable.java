@@ -57,8 +57,8 @@ public class ConsoleTable {
 
         for (List<String> row : rows) {
             sb.append(GRAY).append("│ ").append(RESET);
-            for (int i = 0; i < row.size(); i++) {
-                String val = row.get(i);
+            for (int i = 0; i < widths.length; i++) {
+                String val = i < row.size() ? row.get(i) : "NULL";
                 String color = val.equals("NULL") ? YELLOW : RESET;
                 sb.append(color).append(pad(val, widths[i])).append(RESET);
                 sb.append(GRAY).append(" │ ").append(RESET);
@@ -82,6 +82,7 @@ public class ConsoleTable {
     }
 
     private String pad(String text, int width) {
-        return String.format("%-" + width + "s", text);
+        if (text.length() >= width) return text;
+        return text + " ".repeat(width - text.length());
     }
 }

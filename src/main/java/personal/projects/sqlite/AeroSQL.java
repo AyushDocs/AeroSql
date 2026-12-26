@@ -10,6 +10,8 @@ import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.Map;
 
 import lombok.Getter;
 import lombok.experimental.Accessors;
@@ -23,6 +25,17 @@ public class AeroSQL implements AutoCloseable {
     @Getter
     @Accessors(fluent = true)
     private final String dbPath;
+
+    /**
+     * Cache of parsed SQL statements, keyed by the exact input text.
+     * <p>
+     * Avoids re-lexing and re-parsing the same SQL on repeated calls (e.g. a SELECT *
+     * issued many times in a session). INSERT statements with different values are not
+     * cache hits, so this does not change bulk-insert complexity; that is handled by the
+     * nextRowId cache in TableBTree.
+     */
+    private final Map<String, List<Statement>> parseCache = new ConcurrentHashMap<>();
+
     public AeroSQL(String dbPath) throws IOException {
         this.dbPath = dbPath;
         this.database = Database.open(dbPath);
@@ -42,11 +55,13 @@ public class AeroSQL implements AutoCloseable {
     }
 
     private List<Statement> parseStatements(String inputLine) {
-        try {
-            return SqlParser.parse(inputLine);
-        } catch (SqlParseException e) {
-            return List.of();
-        }
+        return parseCache.computeIfAbsent(inputLine, sql -> {
+            try {
+                return SqlParser.parse(sql);
+            } catch (SqlParseException e) {
+                return List.of();
+            }
+        });
     }
 
     private void runStatement(Statement statement) {

@@ -50,6 +50,7 @@ public class CreateIndexHandler {
 
         backfillIndex(context, writer, rootPage, tableName, columns);
 
+        context.database().invalidateSchema(tableName);
         return CommandResult.success((unique ? "UNIQUE index " : "Index ") + indexName + " created on " + tableName + ".");
     }
 
@@ -81,6 +82,7 @@ public class CreateIndexHandler {
 
         backfillIndex(context, writer, rootPage, tableName, columns);
 
+        context.database().invalidateSchema(tableName);
         return CommandResult.success((statement.unique() ? "UNIQUE index " : "Index ")
                 + statement.name() + " created on " + tableName + ".");
     }
