@@ -91,8 +91,16 @@ public class RecoveryYieldHarness {
         return "OK";
     }
 
+    // returns [namedPresent, altered, missing, lostCount, lostMatched, lostAlteredOrUnknown]
+    static boolean lostMatchesOrig(long id, List<Object> vals, Orig orig) {
+        List<Object> a = orig.alpha.get(id);
+        if (a != null && Objects.equals(normalize(vals), normalize(a))) return true;
+        List<Object> b = orig.beta.get(id);
+        return b != null && Objects.equals(normalize(vals), normalize(b));
+    }
+
     static int[] compareDetailed(Path recovered, Orig orig) {
-        int recoveredRows=0, altered=0, missing=0, lost=0;
+        int recoveredRows=0, altered=0, missing=0, lost=0, lostMatched=0, lostAltered=0;
         try (Database db = Database.open(recovered.toString())) {
             BTreeReader reader = new BTreeReader(db.memoryMap(), db.pageSize());
             Map<String,Integer> roots = new HashMap<>();
@@ -113,16 +121,33 @@ public class RecoveryYieldHarness {
                 }
             }
             if (roots.containsKey("lost_and_found")) {
-                try { lost = reader.readTable(roots.get("lost_and_found")).size(); } catch(Throwable t) { lost = -1; }
+                try {
+                    List<BTreeReader.Row> lostRows = reader.readTable(roots.get("lost_and_found"));
+                    lost = lostRows.size();
+                    for (BTreeReader.Row r : lostRows) {
+                        List<Object> cols = r.columns();
+                        if (cols.size() < 5) { lostAltered++; continue; }
+                        Object idObj = cols.get(3);
+                        if (!(idObj instanceof Number)) { lostAltered++; continue; }
+                        long id = ((Number) idObj).longValue();
+                        List<Object> vals = new ArrayList<>(cols.subList(4, cols.size()));
+                        // drop trailing null padding beyond nfield
+                        Object nf = cols.get(2);
+                        int nfield = nf instanceof Number ? ((Number) nf).intValue() : vals.size();
+                        while (vals.size() > nfield) vals.remove(vals.size() - 1);
+                        if (lostMatchesOrig(id, vals, orig)) lostMatched++; else lostAltered++;
+                    }
+                } catch(Throwable t) { lost = -1; }
             }
-        } catch (Throwable t) { return new int[]{-1,-1,-1,-1}; }
-        return new int[]{recoveredRows, altered, missing, lost};
+        } catch (Throwable t) { return new int[]{-1,-1,-1,-1,-1,-1}; }
+        return new int[]{recoveredRows, altered, missing, lost, lostMatched, lostAltered};
     }
 
     static long parseLong(String s){ s=s.trim(); try { return Long.parseLong(s);} catch(Exception e){ try { return (long) Double.parseDouble(s);} catch(Exception e2){ return Long.MIN_VALUE; } } }
 
+    // returns [namedPresent, altered, missing, lostCount, lostMatched, lostAlteredOrUnknown]
     static int[] compareSqlite(String bin, Path recovered, Orig orig) throws Exception {
-        int recoveredRows=0, altered=0, missing=0, lost=0;
+        int recoveredRows=0, altered=0, missing=0, lost=0, lostMatched=0, lostAltered=0;
         List<String> tables = sqlLines(bin, recovered, "SELECT name FROM sqlite_master WHERE type='table' ORDER BY name;");
         Set<String> tset = new HashSet<>(tables);
         for (var entry : List.of(Map.entry("alpha", orig.alpha), Map.entry("beta", orig.beta))) {
@@ -147,10 +172,30 @@ public class RecoveryYieldHarness {
             }
         }
         if (tset.contains("lost_and_found")) {
-            List<String> lc = sqlLines(bin, recovered, "SELECT count(*) FROM lost_and_found;");
-            if (!lc.isEmpty() && !lc.get(0).startsWith("<")) { try { lost = Integer.parseInt(lc.get(0).trim()); } catch(Exception e) { lost=-1; } }
+            List<String> lines = sqlLines(bin, recovered, "SELECT * FROM lost_and_found;");
+            if (lines.size()==1 && (lines.get(0).startsWith("<ERR:")||lines.get(0).startsWith("<TIMEOUT>"))) {
+                lost = -1;
+            } else {
+                lost = lines.size();
+                for (String line : lines) {
+                    if (line.isEmpty()) continue;
+                    String[] parts = line.split("\\|", -1);
+                    // rootpgno|pgno|nfield|id|c0|c1...
+                    if (parts.length < 6) { lostAltered++; continue; }
+                    long id = parseLong(parts[3]);
+                    int nfield; try { nfield = Integer.parseInt(parts[2].trim()); } catch(Exception e) { nfield = parts.length - 4; }
+                    List<Object> candText = new ArrayList<>();
+                    List<Object> candNum = new ArrayList<>();
+                    for (int k = 0; k < nfield && 4 + k < parts.length; k++) {
+                        candText.add(k == 0 ? parseLong(parts[4 + k]) : parts[4 + k]);
+                        candNum.add(parseLong(parts[4 + k]));
+                    }
+                    if (lostMatchesOrig(id, candText, orig) || lostMatchesOrig(id, candNum, orig)) lostMatched++;
+                    else lostAltered++;
+                }
+            }
         }
-        return new int[]{recoveredRows, altered, missing, lost};
+        return new int[]{recoveredRows, altered, missing, lost, lostMatched, lostAltered};
     }
 
     static double pct(List<Double> sorted, double p) {
@@ -163,29 +208,42 @@ public class RecoveryYieldHarness {
         Path dir = Files.createTempDirectory("step2"); byte[] base = buildBase(dir); Orig orig = buildOrig(); Random rnd = new Random(seed);
         List<Double> aeroFracs = new ArrayList<>(); List<Double> sqlFracs = new ArrayList<>();
         List<Integer> aeroFewer = new ArrayList<>(); List<Integer> aeroEmptySqlFound = new ArrayList<>();
+        long aeroLostMatchedTotal=0, aeroLostAlteredTotal=0, sqlLostMatchedTotal=0, sqlLostAlteredTotal=0;
+        long aeroAltTotal=0, aeroMissTotal=0, sqlAltTotal=0, sqlMissTotal=0;
         for (int i=0;i<cases;i++) {
             Corruption c = nextCorruption(rnd, base, i);
             Path damaged = dir.resolve("d.db"); Path aeroOut = dir.resolve("a.db"); Path sqlOut = dir.resolve("s.db");
             Files.write(damaged, c.data());
             int[] a; boolean aeroEmpty=false;
             try { DatabaseRecovery.RecoveryReport report = DatabaseRecovery.recover(damaged, aeroOut); a = compareDetailed(aeroOut, orig); aeroEmpty = (report.rows() == 0); }
-            catch(Throwable t) { a = new int[]{-1,-1,-1,-1}; }
+            catch(Throwable t) { a = new int[]{-1,-1,-1,-1,-1,-1}; }
             int[] s; String sqlStatus;
-            try { sqlStatus = runRecover(sqliteBin, damaged, sqlOut); if ("OK".equals(sqlStatus)) s = compareSqlite(sqliteBin, sqlOut, orig); else s = new int[]{0,0,ORIGINAL_ROWS,0}; }
-            catch(Throwable t) { sqlStatus = "EX:"+t.getMessage(); s = new int[]{0,0,ORIGINAL_ROWS,0}; }
+            try { sqlStatus = runRecover(sqliteBin, damaged, sqlOut); if ("OK".equals(sqlStatus)) s = compareSqlite(sqliteBin, sqlOut, orig); else s = new int[]{0,0,ORIGINAL_ROWS,0,0,0}; }
+            catch(Throwable t) { sqlStatus = "EX:"+t.getMessage(); s = new int[]{0,0,ORIGINAL_ROWS,0,0,0}; }
+            if (a[4] > 0) aeroLostMatchedTotal += a[4];
+            if (a[5] > 0) aeroLostAlteredTotal += a[5];
+            if (s[4] > 0) sqlLostMatchedTotal += s[4];
+            if (s[5] > 0) sqlLostAlteredTotal += s[5];
+            if (a[1] > 0) aeroAltTotal += a[1];
+            if (a[2] > 0) aeroMissTotal += a[2];
+            if (s[1] > 0) sqlAltTotal += s[1];
+            if (s[2] > 0) sqlMissTotal += s[2];
             double aeroFrac = a[0] < 0 ? 0.0 : ((double)a[0] / ORIGINAL_ROWS);
             double sqlFrac = s[0] < 0 ? 0.0 : ((double)s[0] / ORIGINAL_ROWS);
             aeroFracs.add(aeroFrac); sqlFracs.add(sqlFrac);
             if (a[0] >= 0 && s[0] >= 0 && a[0] < s[0]) aeroFewer.add(i);
             if (aeroEmpty && s[0] > 0) aeroEmptySqlFound.add(i);
             Files.deleteIfExists(aeroOut); Files.deleteIfExists(sqlOut); Files.deleteIfExists(damaged);
-            System.out.println("CASE seed="+seed+" idx="+i+" aeroRows="+a[0]+" aeroAlt="+a[1]+" aeroMiss="+a[2]+" aeroLost="+a[3]+" aeroEmpty="+aeroEmpty+" sqlRows="+s[0]+" sqlAlt="+s[1]+" sqlMiss="+s[2]+" sqlLost="+s[3]+" sqlStatus="+sqlStatus);
+            System.out.println("CASE seed="+seed+" idx="+i+" aeroRows="+a[0]+" aeroAlt="+a[1]+" aeroMiss="+a[2]+" aeroLost="+a[3]+" aeroLostMatched="+a[4]+" aeroLostAltered="+a[5]+" aeroEmpty="+aeroEmpty+" sqlRows="+s[0]+" sqlAlt="+s[1]+" sqlMiss="+s[2]+" sqlLost="+s[3]+" sqlLostMatched="+s[4]+" sqlLostAltered="+s[5]+" sqlStatus="+sqlStatus);
         }
         Collections.sort(aeroFracs); List<Double> sqlFracsSorted = new ArrayList<>(sqlFracs); Collections.sort(sqlFracsSorted);
         System.out.println("SUMMARY seed="+seed+" cases="+cases
             + " aeroMedian="+pct(aeroFracs,0.5)+" aeroP10="+pct(aeroFracs,0.1)+" aeroP90="+pct(aeroFracs,0.9)
             + " sqlMedian="+pct(sqlFracsSorted,0.5)+" sqlP10="+pct(sqlFracsSorted,0.1)+" sqlP90="+pct(sqlFracsSorted,0.9)
-            + " aeroFewerCount="+aeroFewer.size()+" aeroEmptySqlFoundCount="+aeroEmptySqlFound.size());
+            + " aeroFewerCount="+aeroFewer.size()+" aeroEmptySqlFoundCount="+aeroEmptySqlFound.size()
+            + " aeroLostMatched="+aeroLostMatchedTotal+" aeroLostAltered="+aeroLostAlteredTotal
+            + " sqlLostMatched="+sqlLostMatchedTotal+" sqlLostAltered="+sqlLostAlteredTotal
+            + " aeroAlt="+aeroAltTotal+" aeroMiss="+aeroMissTotal+" sqlAlt="+sqlAltTotal+" sqlMiss="+sqlMissTotal);
         System.out.println("AERO_FEWER_INDICES seed="+seed+" "+aeroFewer);
         System.out.println("AERO_EMPTY_SQL_FOUND_INDICES seed="+seed+" "+aeroEmptySqlFound);
     }
