@@ -35,11 +35,22 @@ public class Main {
             System.exit(1);
         }
         Path source = Path.of(args[1]);
-        Path target = args.length > 2 ? Path.of(args[2]) : Path.of(source.toString() + ".recovered");
+        boolean explicitOutput = args.length > 2;
+        Path target = explicitOutput ? Path.of(args[2]) : Path.of(source.toString() + ".recovered");
         try {
             DatabaseRecovery.RecoveryReport report = DatabaseRecovery.recover(source, target);
-            System.out.println("Recovered " + source + " -> " + target);
-            System.out.println(report.summary());
+            if (report.healthy()) {
+                if (explicitOutput) {
+                    java.nio.file.Files.copy(source, target, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                    System.out.println("Database is not damaged; wrote byte-identical copy: " + target);
+                } else {
+                    System.out.println("Database is not damaged; no recovery file written: " + source);
+                }
+                System.out.println(report.summary());
+            } else {
+                System.out.println("Recovered " + source + " -> " + target);
+                System.out.println(report.summary());
+            }
         } catch (Exception e) {
             System.err.println("Recovery failed: " + e.getMessage());
             System.exit(1);
