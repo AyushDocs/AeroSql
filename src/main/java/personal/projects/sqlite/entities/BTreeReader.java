@@ -26,7 +26,27 @@ public class BTreeReader {
                     "WITHOUT ROWID tables are not supported (root page " + rootPageNumber + " is an index b-tree)");
         }
         List<Row> rows = new ArrayList<>();
-        parsePage(rootPageNumber, rows, new HashSet<>());
+        parsePage(rootPageNumber, rows, new HashSet<>(), row -> true, new int[]{Integer.MAX_VALUE});
+        return rows;
+    }
+
+    /**
+     * Scan a table in rowid order, collecting only rows accepted by {@code keep},
+     * stopping early once {@code maxMatches} rows are collected. Used to push
+     * LIMIT/OFFSET windows into the scan when no sorting is required, instead of
+     * materialising the whole table.
+     */
+    public List<Row> readTableMatching(int rootPageNumber, java.util.function.Predicate<Row> keep, int maxMatches) {
+        ensureNoAutoVacuum();
+        PageType rootType = pageType(rootPageNumber);
+        if (rootType == PageType.LEAF_INDEX || rootType == PageType.INTERIOR_INDEX) {
+            throw new personal.projects.sqlite.exceptions.UnsupportedFeatureException(
+                    "WITHOUT ROWID tables are not supported (root page " + rootPageNumber + " is an index b-tree)");
+        }
+        List<Row> rows = new ArrayList<>();
+        if (maxMatches > 0) {
+            parsePage(rootPageNumber, rows, new HashSet<>(), keep, new int[]{maxMatches});
+        }
         return rows;
     }
 
@@ -96,7 +116,9 @@ public class BTreeReader {
         }
     }
 
-    private void parsePage(int pageNumber, List<Row> rows, Set<Integer> seen) {
+    private void parsePage(int pageNumber, List<Row> rows, Set<Integer> seen,
+                           java.util.function.Predicate<Row> keep, int[] remaining) {
+        if (remaining[0] <= 0) return;
         if (!seen.add(pageNumber)) {
             throw new DatabaseCorruptionException(pageNumber, "cycle in table b-tree");
         }
@@ -115,15 +137,23 @@ public class BTreeReader {
                 throw new DatabaseCorruptionException(pageNumber, "cell pointer array out of bounds");
             }
             for (int i = 0; i < numCells; i++) {
+                if (remaining[0] <= 0) return;
                 reader.goTo(btreeHeaderOffset + 12 + i * 2);
                 int cellOffset = reader.readShort();
                 int childPage = checkedInt(reader, cellOffset, pageNumber, "interior cell");
-                parsePage(childPage, rows, seen);
+                parsePage(childPage, rows, seen, keep, remaining);
             }
+            if (remaining[0] <= 0) return;
             reader.goTo(btreeHeaderOffset + 8);
-            parsePage(reader.readInt(), rows, seen);
+            parsePage(reader.readInt(), rows, seen, keep, remaining);
         } else if (pageType == PageType.LEAF_TABLE) {
-            rows.addAll(readTableLeafRows(pageNumber));
+            for (Row row : readTableLeafRows(pageNumber)) {
+                if (remaining[0] <= 0) break;
+                if (keep.test(row)) {
+                    rows.add(row);
+                    remaining[0]--;
+                }
+            }
         }
     }
 
@@ -211,8 +241,8 @@ public class BTreeReader {
 
     private List<byte[]> indexLeafPayloads(int pageNo) {
         List<byte[]> payloads = new ArrayList<>();
+        SegmentReader r = new SegmentReader(pageSlice(pageStart(pageNo)));
         for (int off : cellPointers(pageNo, headerLen(PageType.LEAF_INDEX))) {
-            SegmentReader r = new SegmentReader(pageSlice(pageStart(pageNo)));
             if (off < 0 || off >= pageSize) {
                 throw new DatabaseCorruptionException(pageNo, "index leaf cell offset out of bounds: " + off);
             }
@@ -229,8 +259,8 @@ public class BTreeReader {
 
     private List<IndexInteriorCell> indexInteriorCells(int pageNo) {
         List<IndexInteriorCell> cells = new ArrayList<>();
+        SegmentReader r = new SegmentReader(pageSlice(pageStart(pageNo)));
         for (int off : cellPointers(pageNo, headerLen(PageType.INTERIOR_INDEX))) {
-            SegmentReader r = new SegmentReader(pageSlice(pageStart(pageNo)));
             int childPage = checkedInt(r, off, pageNo, "index interior cell");
             long sepLen = checkedVarInt(r, pageSize, pageNo, "index interior cell");
             byte[] sep = readPayload(r, sepLen, PageType.INTERIOR_INDEX, pageNo, "index interior cell");
@@ -313,15 +343,30 @@ public class BTreeReader {
         }
         PageType type = pageType(rootPage);
         if (type == PageType.LEAF_TABLE) {
-            for (Row row : readTableLeafRows(rootPage)) {
-                if (row.rowId() == rowId) return row;
+            // Cells are in rowid order: scan only the rowid varints to find the
+            // target cell, then decode just that cell (instead of decoding every
+            // row on the leaf page).
+            SegmentReader reader = new SegmentReader(pageSlice(pageStart(rootPage)));
+            for (int off : cellPointers(rootPage, headerLen(PageType.LEAF_TABLE))) {
+                if (off < 0 || off >= pageSize) {
+                    throw new DatabaseCorruptionException(rootPage, "table leaf cell offset out of bounds: " + off);
+                }
+                reader.goTo(off);
+                checkedVarInt(reader, pageSize, rootPage, "table leaf cell"); // payload size
+                long cellRowId = checkedVarInt(reader, pageSize, rootPage, "table leaf cell");
+                if (cellRowId == rowId) {
+                    return decodeTableLeafCell(reader, off, rootPage);
+                }
+                if (cellRowId > rowId) {
+                    return null;
+                }
             }
             return null;
         }
         if (type == PageType.INTERIOR_TABLE) {
             int child = rightMostChild(rootPage);
+            SegmentReader r = new SegmentReader(pageSlice(pageStart(rootPage)));
             for (int off : cellPointers(rootPage, headerLen(PageType.INTERIOR_TABLE))) {
-                SegmentReader r = new SegmentReader(pageSlice(pageStart(rootPage)));
                 int childPage = checkedInt(r, off, rootPage, "interior table cell");
                 long keyRowId = checkedVarInt(r, pageSize, rootPage, "interior table cell");
                 if (rowId <= keyRowId) {
@@ -345,6 +390,12 @@ public class BTreeReader {
             if (off < 0 || off >= pageSize) {
                 throw new DatabaseCorruptionException(pageNo, "table leaf cell offset out of bounds: " + off);
             }
+            rows.add(decodeTableLeafCell(reader, off, pageNo));
+        }
+        return rows;
+    }
+
+    private Row decodeTableLeafCell(SegmentReader reader, int off, int pageNo) {
             reader.goTo(off);
             long payloadSize = checkedVarInt(reader, pageSize, pageNo, "table leaf cell");
             long rowId = checkedVarInt(reader, pageSize, pageNo, "table leaf cell");
@@ -379,9 +430,7 @@ public class BTreeReader {
                     values.add(readNumeric(pr, serialType));
                 }
             }
-            rows.add(new Row(rowId, values));
-        }
-        return rows;
+            return new Row(rowId, values);
     }
 
     /** Bounds-checked int read at a page-relative offset. */
