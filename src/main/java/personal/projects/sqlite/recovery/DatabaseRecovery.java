@@ -242,8 +242,8 @@ public class DatabaseRecovery {
         long invalid = 0;
         // Score over ALL pages (not a 128-page sample): sub-multiple strides get
         // coincidental type-byte hits mid-page, and multiple strides sample only
-        // true page starts; counting every page lets the true stride win on
-        // (valid - invalid). A hit also requires a plausible b-tree header
+        // true page starts; counting every page lets the true stride win on the
+        // plausible-page count. A hit also requires a plausible b-tree header
         // (cell-pointer array and content-start inside the candidate page), which
         // rejects most mid-page coincidences.
         for (long page = 1; page <= pages; page++) {
@@ -275,7 +275,11 @@ public class DatabaseRecovery {
                 valid++;
             }
         }
-        long score = (valid - invalid) * 1000L;
+        // Count of plausible b-tree pages over the whole file: the true stride
+        // maximises it (sub-multiples only hit true starts plus rare coincidences
+        // that pass plausibility; multiples hit a strict subset). Overflow pages
+        // are legitimately invalid at the true stride, so do not subtract them.
+        long score = valid * 1000L;
         if (bytes.length % pageSize == 0) score += 100;
         return score;
     }
