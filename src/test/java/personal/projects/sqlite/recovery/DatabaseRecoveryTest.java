@@ -88,6 +88,30 @@ class DatabaseRecoveryTest {
     }
 
     @Test
+    void repairsWrongHeaderPageCountWithoutTrustingPageSize() throws Exception {
+        Path source = createDatabase();
+        byte[] bytes = Files.readAllBytes(source);
+        // Corrupt only the header page-count field (offset 28): the page-size
+        // field stays 4096, but length/page-count agreement no longer holds, so
+        // detection must fall back to scoring and still recover.
+        bytes[28] = 0x00;
+        bytes[29] = 0x00;
+        bytes[30] = 0x03;
+        bytes[31] = (byte) 0xE7; // 999
+        Files.write(source, bytes);
+
+        Path target = dir.resolve("pagecount-recovered.db");
+        DatabaseRecovery.RecoveryReport report = DatabaseRecovery.recover(source, target);
+
+        assertEquals(4096, report.pageSize());
+        try (Database database = Database.open(target.toString())) {
+            String output = selectAll(database);
+            assertTrue(output.contains("one"), output);
+            assertTrue(output.contains("two"), output);
+        }
+    }
+
+    @Test
     void rebuildsDamagedSchemaPageFromScannedCells() throws Exception {
         Path source = createDatabase();
         byte[] bytes = Files.readAllBytes(source);

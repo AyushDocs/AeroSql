@@ -202,14 +202,18 @@ public class DatabaseRecovery {
     private static int detectPageSize(byte[] bytes) {
         if (bytes.length == 0) return DEFAULT_PAGE_SIZE;
 
-        // Trust a valid header: correct magic plus a power-of-two page size in
-        // 512..65536 (readPageSize returns -1 for anything else, 65536 for raw 1).
-        // Scoring-based inference is only a fallback for unreadable headers;
-        // it mis-fires on truncated files, where sub-page strides score points
-        // from coincidental payload bytes.
-        if (DatabaseHeaderParser.hasMagic(bytes)) {
+        // Trust a valid header only when file length and the header page count
+        // agree with its page-size value: correct magic plus a power-of-two page
+        // size in 512..65536 (readPageSize returns -1 for anything else, 65536
+        // for raw 1), length a whole number of pages, and offset-28 page count
+        // equal to length / pageSize. Otherwise fall back to scoring-based
+        // inference (which can mis-fire on truncated files, where sub-page
+        // strides score points from coincidental payload bytes).
+        if (bytes.length >= HEADER_SIZE && DatabaseHeaderParser.hasMagic(bytes)) {
             int headerPageSize = DatabaseHeaderParser.readPageSize(bytes);
-            if (headerPageSize > 0) {
+            if (headerPageSize > 0
+                    && bytes.length % headerPageSize == 0
+                    && getInt(bytes, PAGE_COUNT_OFFSET) == bytes.length / headerPageSize) {
                 return headerPageSize;
             }
         }
