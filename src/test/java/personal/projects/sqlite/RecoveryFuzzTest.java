@@ -238,6 +238,19 @@ class RecoveryFuzzTest {
                     .append("): input file modified");
             return -1;
         }
+        for (String w : report.warnings()) {
+            if (w.contains("invariant violated")) {
+                failure.append("case ").append(c.index()).append(" (").append(c.description())
+                        .append("): ").append(w);
+                return -1;
+            }
+        }
+        for (DatabaseRecovery.TableStat ts : report.tableStats()) {
+            if (ts.name().equals("lost_and_found") && ts.rowsRecovered() + ts.rowsSkipped() < 0) {
+                failure.append("case ").append(c.index()).append(": negative lost_and_found counts");
+                return -1;
+            }
+        }
         String integrity = sqlite3Integrity(out);
         if (!integrity.equals("0:ok")) {
             String path = report.warnings().stream().anyMatch(w -> w.contains("salvaged database failed final validation"))
@@ -548,6 +561,11 @@ class RecoveryFuzzTest {
                 failures.add("case " + c.index() + " (" + c.description() + "): input file modified");
                 continue;
             }
+            boolean invariantViolated = report.warnings().stream().anyMatch(w -> w.contains("invariant violated"));
+            if (invariantViolated) {
+                failures.add("case " + c.index() + " (" + c.description() + "): salvage invariant violated: " + report.warnings());
+                continue;
+            }
             String integrity = sqlite3Integrity(out);
             if (!integrity.equals("0:ok")) {
                 failures.add("case " + c.index() + " (" + c.description() + "): integrity " + integrity);
@@ -651,5 +669,76 @@ class RecoveryFuzzTest {
     void readerFuzz_deep50k_seed737373() throws Exception {
         byte[] base = buildBaseDeep50k();
         readerFuzzOnBase(base, 737373L, Integer.parseInt(System.getenv().getOrDefault("FUZZ_CASES", "50")), "deep50k");
+    }
+
+    private String sqliteDumpRows(Path db, String table) throws Exception {
+        ProcessBuilder pb = new ProcessBuilder("sqlite3", db.toString(),
+                "SELECT * FROM \"" + table + "\" ORDER BY rowid;");
+        pb.redirectErrorStream(true);
+        Process p = pb.start();
+        String out = new String(p.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+        assertTrue(p.waitFor(30, TimeUnit.SECONDS));
+        assertEquals(0, p.exitValue(), out);
+        return out;
+    }
+
+    @Test
+    void regressionNoIndex_case0_fullRecoveryContentsEqual() throws Exception {
+        requireSqlite3();
+        byte[] base = buildBaseNoIndex();
+        Path baseDb = dir.resolve("fuzz-noindex-base.db");
+        String expAlpha = sqliteDumpRows(baseDb, "alpha");
+        String expBeta = sqliteDumpRows(baseDb, "beta");
+        Corruption c = singleCorruption(base, 919191L, 0);
+        Path damaged = dir.resolve("reg-damaged0.db");
+        Path out = dir.resolve("reg-out0.db");
+        Files.write(damaged, c.data());
+        DatabaseRecovery.RecoveryReport report = DatabaseRecovery.recover(damaged, out);
+        assertEquals(ORIGINAL_ROWS, report.rows(), () -> "case 0 warnings: " + report.warnings());
+        assertEquals("0:ok", sqlite3Integrity(out));
+        assertEquals(expAlpha, sqliteDumpRows(out, "alpha"));
+        assertEquals(expBeta, sqliteDumpRows(out, "beta"));
+    }
+
+    @Test
+    void regressionNoIndex_case4_fullRecoveryContentsEqual() throws Exception {
+        requireSqlite3();
+        byte[] base = buildBaseNoIndex();
+        Path baseDb = dir.resolve("fuzz-noindex-base.db");
+        String expAlpha = sqliteDumpRows(baseDb, "alpha");
+        String expBeta = sqliteDumpRows(baseDb, "beta");
+        Corruption c = singleCorruption(base, 919191L, 4);
+        Path damaged = dir.resolve("reg-damaged4.db");
+        Path out = dir.resolve("reg-out4.db");
+        Files.write(damaged, c.data());
+        DatabaseRecovery.RecoveryReport report = DatabaseRecovery.recover(damaged, out);
+        assertEquals(ORIGINAL_ROWS, report.rows(), () -> "case 4 warnings: " + report.warnings());
+        assertEquals("0:ok", sqlite3Integrity(out));
+        assertEquals(expAlpha, sqliteDumpRows(out, "alpha"));
+        assertEquals(expBeta, sqliteDumpRows(out, "beta"));
+    }
+
+    @Test
+    void regressionNoIndex_case28_lostAndFoundInvariant() throws Exception {
+        requireSqlite3();
+        byte[] base = buildBaseNoIndex();
+        Corruption c = singleCorruption(base, 919191L, 28);
+        Path damaged = dir.resolve("reg-damaged28.db");
+        Path out = dir.resolve("reg-out28.db");
+        Files.write(damaged, c.data());
+        DatabaseRecovery.RecoveryReport report = DatabaseRecovery.recover(damaged, out);
+        assertTrue(report.warnings().stream().noneMatch(w -> w.contains("invariant violated")),
+                () -> "invariant warnings: " + report.warnings());
+        assertEquals("0:ok", sqlite3Integrity(out));
+        DatabaseRecovery.TableStat lost = report.tableStats().stream()
+                .filter(s -> s.name().equals("lost_and_found")).findFirst().orElse(null);
+        assertNotNull(lost, () -> "expected lost_and_found stat, stats: " + report.tableStats());
+        assertTrue(lost.rowsRecovered() > 0, () -> "lost recovered: " + lost);
+        // recovered + insert-skipped must equal decoded orphan rows (internal invariant);
+        // externally: total report rows = named recovered + lost recovered.
+        long named = report.tableStats().stream()
+                .filter(s -> !s.name().equals("lost_and_found"))
+                .mapToLong(DatabaseRecovery.TableStat::rowsRecovered).sum();
+        assertEquals(named + lost.rowsRecovered(), report.rows());
     }
 }

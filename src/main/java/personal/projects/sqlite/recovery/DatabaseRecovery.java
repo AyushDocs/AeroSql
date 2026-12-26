@@ -238,13 +238,44 @@ public class DatabaseRecovery {
     private static long scorePageSize(byte[] bytes, int pageSize) {
         if (bytes.length < pageSize) return 0;
         long pages = bytes.length / pageSize;
-        int sample = (int) Math.min(pages, 128);
-        int valid = 0;
-        for (int page = 1; page <= sample; page++) {
-            int offset = (page - 1) * pageSize + (page == 1 ? HEADER_SIZE : 0);
-            if (offset < bytes.length && isBtreePageType(bytes[offset] & 0xFF)) valid++;
+        long valid = 0;
+        long invalid = 0;
+        // Score over ALL pages (not a 128-page sample): sub-multiple strides get
+        // coincidental type-byte hits mid-page, and multiple strides sample only
+        // true page starts; counting every page lets the true stride win on
+        // (valid - invalid). A hit also requires a plausible b-tree header
+        // (cell-pointer array and content-start inside the candidate page), which
+        // rejects most mid-page coincidences.
+        for (long page = 1; page <= pages; page++) {
+            long offsetL = (page - 1) * (long) pageSize + (page == 1 ? HEADER_SIZE : 0);
+            if (offsetL + 8 > bytes.length) {
+                invalid++;
+                continue;
+            }
+            int offset = (int) offsetL;
+            int type = bytes[offset] & 0xFF;
+            if (!isBtreePageType(type)) {
+                invalid++;
+                continue;
+            }
+            int headerLen = (type == 0x05 || type == 0x02) ? 12 : 8;
+            if (offset + headerLen + 2 > bytes.length) {
+                invalid++;
+                continue;
+            }
+            int numCells = getUShort(bytes, offset + 3);
+            int contentStart = getUShort(bytes, offset + 5);
+            if (contentStart == 0 && pageSize == 65536) {
+                contentStart = 65536;
+            }
+            int pointerEnd = headerLen + numCells * 2;
+            if (pointerEnd > pageSize || contentStart < pointerEnd || contentStart > pageSize) {
+                invalid++;
+            } else {
+                valid++;
+            }
         }
-        long score = (long) valid * 1000;
+        long score = (valid - invalid) * 1000L;
         if (bytes.length % pageSize == 0) score += 100;
         return score;
     }
@@ -1545,6 +1576,7 @@ public class DatabaseRecovery {
                 tableRoots.put(entry.name(), newRoot);
                 List<BTreeReader.Row> converted = new ArrayList<>();
                 long recovered = 0;
+                Map<String, Long> insertSkipReasons = new LinkedHashMap<>();
                 for (SalvagedRow row : salvaged) {
                     List<Object> coerced = coerceRow(row.columns(), effectiveDefs);
                     try {
@@ -1553,7 +1585,18 @@ public class DatabaseRecovery {
                         converted.add(new BTreeReader.Row(row.rowId(), coerced));
                     } catch (RuntimeException e) {
                         skipped++;
+                        insertSkipReasons.merge(describeFailure(e), 1L, Long::sum);
                     }
+                }
+                for (Map.Entry<String, Long> r : insertSkipReasons.entrySet()) {
+                    warnings.add("skipped " + r.getValue() + " row(s) for table " + entry.name() + ": " + r.getKey());
+                }
+                if (recovered + insertSkipReasons.values().stream().mapToLong(Long::longValue).sum()
+                        != salvaged.size()) {
+                    warnings.add("salvage invariant violated for table " + entry.name()
+                            + ": recovered " + recovered + " + insert-skipped "
+                            + insertSkipReasons.values().stream().mapToLong(Long::longValue).sum()
+                            + " != decoded " + salvaged.size());
                 }
                 rowsByTable.put(entry.name(), converted);
                 columnsByTable.put(entry.name(),
@@ -1594,11 +1637,16 @@ public class DatabaseRecovery {
                 }
             }
 
-            // Schema-less salvage: orphan leaf-table pages (not claimed by any named
-            // table walk) are scanned and decoded rows are placed into lost_and_found
-            // tables. This helps when sqlite_master is unreadable/partly readable.
-            Map<Integer, List<SalvagedRow>> lostByCols = new LinkedHashMap<>();
-            long[] lostSkipped = {0};
+            // Schema-less salvage (SQLite .recover layout): orphan leaf-table pages
+            // (not claimed by any named table walk) are scanned and decoded rows are
+            // placed into a single lost_and_found(rootpgno, pgno, nfield, id, c0, ...)
+            // table with auto-assigned rowids. `id` is the original rowid, so rows from
+            // different tables that share rowids no longer collide. Helps when
+            // sqlite_master is unreadable/partly readable.
+            Map<Integer, Integer> parentByChild = buildInteriorParentMap(data, pageSize, walker.pageCount);
+            record LostRow(Integer rootpgno, int pgno, SalvagedRow row) {}
+            List<LostRow> lostRows = new ArrayList<>();
+            long lostCellsUndecodable = 0;
             for (int p = 1; p <= walker.pageCount; p++) {
                 if (walker.visited.contains(p)) continue;
                 int base = (p - 1) * pageSize;
@@ -1606,43 +1654,76 @@ public class DatabaseRecovery {
                 if (base + hdrOff >= data.length) continue;
                 int type = data[base + hdrOff] & 0xFF;
                 if (type != 0x0D) continue; // only table-leaf pages
-                // decode rows from this leaf
                 int ncell = getUShort(data, base + hdrOff + 3);
                 if (hdrOff + 8 + ncell * 2 > pageSize) continue;
+                Integer rootpgno = rootPageByWalkingUp(p, parentByChild);
                 for (int i = 0; i < ncell; i++) {
                     int ptr = getUShort(data, base + hdrOff + 8 + i * 2);
                     SalvagedRow row = walker.tryReadLeafCellPublic(base, ptr);
-                    if (row == null) { lostSkipped[0]++; continue; }
-                    int cc = row.columns().size();
-                    lostByCols.computeIfAbsent(cc, k -> new ArrayList<>()).add(row);
+                    if (row == null) { lostCellsUndecodable++; continue; }
+                    lostRows.add(new LostRow(rootpgno, p, row));
                 }
             }
-            if (!lostByCols.isEmpty()) {
+            if (!lostRows.isEmpty()) {
+                long decoded = lostRows.size();
+                int widest = lostRows.stream().mapToInt(r -> r.row().columns().size()).max().orElse(0);
                 warnings.add("lost_and_found: recovered orphan rows from unclaimed table-leaf pages (column names/types unknown; may include rows from freed pages)");
-                int gi = 0;
-                for (Map.Entry<Integer, List<SalvagedRow>> g : lostByCols.entrySet()) {
-                    int cc = g.getKey();
-                    List<SalvagedRow> rows = g.getValue();
-                    if (rows.isEmpty()) continue;
-                    gi++;
-                    String tname = "lost_and_found_cc" + cc + "_g" + gi;
-                    try {
-                        int newRoot = writer.createTableRoot();
-                        long schemaRowId = 1000L + gi;
-                        StringBuilder sb = new StringBuilder("CREATE TABLE " + quoteIdent(tname) + "(");
-                        for (int c = 0; c < cc; c++) { if (c > 0) sb.append(", "); sb.append("c").append(c); }
-                        sb.append(")");
-                        writer.insertRowWithId(1, schemaRowId, List.of("table", tname, tname, (long) newRoot, sb.toString()));
-                        tablesCreated++;
-                        long recovered = 0;
-                        for (SalvagedRow row : rows) {
-                            try { writer.insertRowWithId(newRoot, row.rowId(), row.columns()); recovered++; totalRows++; }
-                            catch (RuntimeException e) { /* skip */ }
-                        }
-                        stats.add(new TableStat(tname, recovered, 0, 0));
-                    } catch (RuntimeException e) {
-                        warnings.add("could not create lost_and_found table " + tname + ": " + e.getMessage());
+                long recovered = 0;
+                long insertSkipped = 0;
+                Map<String, Long> lostSkipReasons = new LinkedHashMap<>();
+                String tname = "lost_and_found";
+                try {
+                    int newRoot = writer.createTableRoot();
+                    long schemaRowId = 1000L;
+                    StringBuilder sb = new StringBuilder("CREATE TABLE " + quoteIdent(tname)
+                            + "(rootpgno, pgno, nfield, id");
+                    for (int c = 0; c < widest; c++) {
+                        sb.append(", c").append(c);
                     }
+                    sb.append(")");
+                    writer.insertRowWithId(1, schemaRowId,
+                            List.of("table", tname, tname, (long) newRoot, sb.toString()));
+                    tablesCreated++;
+                    for (LostRow lr : lostRows) {
+                        List<Object> vals = new ArrayList<>();
+                        vals.add(lr.rootpgno() == null ? null : (long) lr.rootpgno());
+                        vals.add((long) lr.pgno());
+                        vals.add((long) lr.row().columns().size());
+                        vals.add(lr.row().rowId());
+                        vals.addAll(lr.row().columns());
+                        while (vals.size() < 4 + widest) {
+                            vals.add(null);
+                        }
+                        try {
+                            writer.insertRow(newRoot, vals);
+                            recovered++;
+                            totalRows++;
+                        } catch (RuntimeException e) {
+                            insertSkipped++;
+                            lostSkipReasons.merge(describeFailure(e), 1L, Long::sum);
+                        }
+                    }
+                } catch (RuntimeException e) {
+                    long n = decoded - recovered - insertSkipped;
+                    if (n > 0) {
+                        insertSkipped += n;
+                        lostSkipReasons.merge("create lost_and_found table failed: " + describeFailure(e), n, Long::sum);
+                    }
+                    warnings.add("could not create lost_and_found table: " + e.getMessage());
+                }
+                for (Map.Entry<String, Long> r : lostSkipReasons.entrySet()) {
+                    warnings.add("skipped " + r.getValue() + " lost_and_found row(s): " + r.getKey());
+                }
+                if (recovered + insertSkipped != decoded) {
+                    warnings.add("lost_and_found invariant violated: recovered " + recovered
+                            + " + skipped " + insertSkipped + " != decoded " + decoded);
+                }
+                // rowsSkipped in the stat is insert failures only; undecodable cells
+                // are reported separately so recovered+skipped(insert) == decoded.
+                stats.add(new TableStat(tname, recovered, insertSkipped, 0));
+                if (lostCellsUndecodable > 0) {
+                    warnings.add("lost_and_found scan skipped " + lostCellsUndecodable
+                            + " undecodable cell(s) (not counted as decoded rows)");
                 }
             }
         }
@@ -1659,6 +1740,63 @@ public class DatabaseRecovery {
         }
         return new SalvageOutcome(pageSize, finalBytes.length / pageSize, schemaScanned,
                 tablesCreated, indexesCreated, totalRows, warnings, stats);
+    }
+
+    private static String describeFailure(RuntimeException e) {
+        String m = e.getMessage();
+        return e.getClass().getSimpleName() + (m == null || m.isBlank() ? "" : ": " + m);
+    }
+
+    /** Map child page -> interior parent page, from every readable table-interior page. */
+    private static Map<Integer, Integer> buildInteriorParentMap(byte[] data, int pageSize, int pageCount) {
+        Map<Integer, Integer> parent = new HashMap<>();
+        for (int p = 1; p <= pageCount; p++) {
+            int base = (p - 1) * pageSize;
+            int hdrOff = (p == 1) ? HEADER_SIZE : 0;
+            if (base + hdrOff + 12 > data.length) {
+                continue;
+            }
+            int type = data[base + hdrOff] & 0xFF;
+            if (type != 0x05) {
+                continue;
+            }
+            int ncell = getUShort(data, base + hdrOff + 3);
+            if (hdrOff + 12 + ncell * 2 > pageSize) {
+                continue;
+            }
+            for (int i = 0; i < ncell; i++) {
+                int ptr = getUShort(data, base + hdrOff + 12 + i * 2);
+                if (ptr < hdrOff + 12 || base + ptr + 4 > data.length) {
+                    continue;
+                }
+                int child = getInt(data, base + ptr);
+                if (child >= 1 && child <= pageCount) {
+                    parent.putIfAbsent(child, p);
+                }
+            }
+            int rightmost = getInt(data, base + hdrOff + 8);
+            if (rightmost >= 1 && rightmost <= pageCount) {
+                parent.putIfAbsent(rightmost, p);
+            }
+        }
+        return parent;
+    }
+
+    /** Root page for a leaf by walking up the interior parent chain; null if no readable parent or on a cycle. */
+    private static Integer rootPageByWalkingUp(int pgno, Map<Integer, Integer> parentByChild) {
+        if (!parentByChild.containsKey(pgno)) {
+            return null;
+        }
+        Set<Integer> seen = new HashSet<>();
+        int cur = pgno;
+        while (parentByChild.containsKey(cur)) {
+            int nxt = parentByChild.get(cur);
+            if (!seen.add(nxt)) {
+                return null;
+            }
+            cur = nxt;
+        }
+        return cur;
     }
 
     private static boolean isValidPageSize(int ps) {
