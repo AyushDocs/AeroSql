@@ -35,6 +35,8 @@ This is a learning project, not a production database.
 Unsupported feature surface (valid-database corpus, real sqlite3 3.45.1): reads OK for normal tables, AUTOINCREMENT, many-column tables, empty tables, large (50k+ row, page-size-1024) tables, views/triggers present in schema (base tables readable), STRICT/partial-index schemas (table data readable). Clear `Unsupported feature` error (not corruption) for WITHOUT ROWID and generated-column tables. Expression/partial/auto indexes are skipped during query resolution when not usable. Healthy valid files are reported undamaged by `--recover` and are not rewritten; salvage (damaged files only) regenerates bare `CREATE TABLE` schema (drops views/triggers/constraints/defaults/STRICT/generated/partial+expression indexes) when it must rebuild, puts unassignable rows in SQLite-layout `lost_and_found`, and refuses WITHOUT ROWID/index-btree storage with a clear message.
 | Page sizes | Writes 4096-byte pages only; reads 512–65536-byte pages |
 | Auto-vacuum | Files using auto-vacuum/incremental-vacuum (pointer-map pages) are rejected as unsupported |
+| BLOB literals | Not supported in SQL (`X'..'` not accepted by the parser) |
+| Recovery (known open issue) | `--recover` output passed `PRAGMA integrity_check` (real sqlite3) in all measured runs except 2 of 1,500 held-out noIndex corruption cases (500 cases each, seeds 555777999/246801357/112233445), where salvage produced a file that real SQLite reports as malformed: seed `246801357` case `168` (`byte-flips[39527,67493,19575,119971,]`) and seed `112233445` case `222` (`byte-flips[6337,41598,24732,111989,64609,102225,12043,21564,76979,43574,79752,]`). Cause not yet diagnosed. Reproduce: `FUZZ_SEED=<seed> FUZZ_CASES=500 mvn -o -pl . test -Dtest=RecoveryFuzzTest#recoverFuzz_noIndex_seed919191` (or run the case through `DatabaseRecovery.recover` on the same noIndex base/corruption stream). |
 
 ## Prerequisites
 
@@ -219,6 +221,14 @@ The code uses a few explicit patterns where they keep dispatch/parsing extensibl
 | Facade | `Database`, `BTreeWriter` | Keep file/B-tree internals behind a small API |
 | Adapter | `SegmentReader` | Adapts `ByteBuffer` reads for B-tree parsing |
 
+## What was hard
+
+- **Overflow pages (read/write).** Table and index payloads can spill across overflow chains; the writer/reader must agree on local/overflow sizing and cap payloads. Proved by `BTreeWriterTest` / overflow cases in `DatabaseRecoveryTest`; real bug caught: overflow-chain read path had to reject broken/cyclic/out-of-range next pointers (would otherwise misread or loop) — fixed by typed `DatabaseCorruptionException` with page/reason (`git log`: `298bef5`, `dfcfa69`).
+- **Freelist durability.** Page reuse must not corrupt live data. Proved by `DatabaseRecoveryTest`/writer tests and the crash-safety note in code; real bug caught: freelist trunk/header not written through on allocation/release, and a freed page could be reused before the freelist state was persisted (`ffa643b`, `baea0ea`).
+- **B-tree split/index bugs.** Interior/leaf splits and index maintenance had off-by-one/ordering failures. Proved by `BTreeWriterTest` and `ParserIntegrationTest`; real bugs caught during the split/B-tree refactor and index build path (`dfcfa69`, `298bef5` series) surfaced by invariant/integrity checks.
+- **Recovery (page-size inference, salvage/lost_and_found).** Damaged headers make page size ambiguous; schema may be unreadable while data pages are intact. Proved by `RecoveryFuzzTest` (seeded corruptions + real `sqlite3` `PRAGMA integrity_check`) and `recovery_evidence.py`/`RecoveryYieldHarness`; real bugs caught: wrong page-size scoring on header-damaged DBs mis-decoded cells (fixed by plausible-page-count scoring, `59fbf63`); silent row loss in lost_and_found grouping by rowid collision (fixed by SQLite-layout lost_and_found, `3939152`); healthy files rewritten by recover and unsupported storage salvaged as empty (fixed `4061b85`).
+- **Fuzz and differential testing.** Seeded corruption + real `sqlite3` comparison found reader/salvage edge cases. Proved by `RecoveryFuzzTest` (default/noIndex/page-1024/deep-50k bases, old+new seeds) and `bench/recovery_evidence.py`; real bugs caught: row-width/schema-shape corruption surfaced as unchecked exception (`6ecb90f`), and wrong-corruption classification for WITHOUT ROWID/generated/auto-index forms (`be1e604`).
+
 ## Benchmarks
 
 Benchmarks are directional, not resume claims. AeroSQL is slower than SQLite; the useful question is how much, where, and whether indexed lookups scale like an index lookup rather than a scan.
@@ -231,7 +241,7 @@ Important caveats:
 
 - The indexed-lookup row in this harness times `sqlite3` **process startup per batch**; AeroSQL runs in-process. This makes the lookup comparison unfair to the absolute gap (it understates how much faster SQLite's engine is). The 100K/1M section below uses a fairer in-process JDBC comparison.
 - The small run below is a local manual run (not pinned to a specific machine/JDK in this table). Reproduce with the command shown; the 100K/1M section records machine/JDK/SQLite versions.
-- Bulk insert cost grows faster than linearly in this range because AeroSQL does an O(n) `nextRowId` scan per row (O(n²) overall). The SELECT * ratio also grows over this range; it has not been fully profiled.
+- Bulk insert cost is O(n^2) overall in this range because AeroSQL does an O(n) `nextRowId` scan per row (a full root-to-leaf descent to find the max rowid) on every insert. The AeroSQL/SQLite ratio therefore grows with table size (it is not a constant factor). The SELECT * ratio also grows over this range; it has not been fully profiled.
 
 ```bash
 make bench ARGS="bench --runs=3 --rows=500,1000,5000,10000 --lookups=1000 --csv=bench/results.csv"
@@ -250,7 +260,7 @@ Do not treat these ratios as stable performance claims; they are a local snapsho
 
 This measurement is the evidence for indexed-lookup scaling. Raw per-batch numbers: [`bench_results.csv`](bench_results.csv). Harness: [`bench/BenchHarness.java`](bench/BenchHarness.java), DB builder: [`bench/build_databases.py`](bench/build_databases.py) (measurement only — no engine code was changed).
 
-**Method.** Databases built with Python `sqlite3` (SQLite 3.45.1), not AeroSQL: `t(id INTEGER PRIMARY KEY, k INTEGER, payload TEXT)`, `k = Random(42).randrange(N)` per row, `payload = "payload-%08d"`, one transaction, then `CREATE INDEX idx_k ON t(k)`; `PRAGMA integrity_check` → `ok` (page size 4096; 986 pages at 100K, 10038 at 1M). No-index copies (`bench_*_noidx.db`, index dropped + `VACUUM`) give the scan cells. Lookup keys: `Random(20261221)` sample of 1000 existing `k` values, identical list for both engines. Correctness first: AeroSQL vs SQLite row sets matched on 100 random lookups at both sizes (and file MD5s were unchanged by AeroSQL reads). Index use was proved with temporary `AtomicLong` counters in `SelectCommand`/`BTreeReader` (indexed DBs: 10/10 lookups took an index plan and `prunedExact`, 30 index pages visited per 10 lookups, at both sizes; no-index copies: 10/10 full scans, 0 pruned calls) — the counters were removed before timing (`git diff src/` clean, all tests pass). Timing is in-process in one JVM per size: AeroSQL via `SqlParser.parse` + `Database.execute` per lookup (database opened once per cell, result string consumed by a sink checksum, no stdout printing); SQLite via sqlite-jdbc 3.47.2.0 (bundled SQLite 3.47.2) with a reused `PreparedStatement`. Per cell: 2 warmup batches discarded, then 7 timed batches — 1,000 lookups/batch indexed, 20/batch for the full scan (first 20 keys); median/min/max over the 7. All timed batches ran with the DB files in the OS page cache (4 MB / 41 MB; a cold-cache run was not done — `drop_caches` needs root). Machine: Intel Core i7-10510U (4 cores / 8 threads), 15.7 GiB RAM, Ubuntu 24.04.5 LTS (kernel 7.0.0-44), OpenJDK 21.0.13.1, JVM flags `-Xms256m -Xmx2g`, desktop machine with background load present.
+**Method.** Benchmark tables were built by Python's `sqlite3` module (real SQLite 3.45.1), not by AeroSQL (see `bench/build_databases.py`): `t(id INTEGER PRIMARY KEY, k INTEGER, payload TEXT)`, `k = Random(42).randrange(N)` per row, `payload = "payload-%08d"`, one transaction, then `CREATE INDEX idx_k ON t(k)`; `PRAGMA integrity_check` → `ok` (page size 4096; 986 pages at 100K, 10038 at 1M). No-index copies (`bench_*_noidx.db`, index dropped + `VACUUM`) give the scan cells. Lookup keys: `Random(20261221)` sample of 1000 existing `k` values, identical list for both engines. Correctness first: AeroSQL vs SQLite row sets matched on 100 random lookups at both sizes (and file MD5s were unchanged by AeroSQL reads). Index use was proved with temporary `AtomicLong` counters in `SelectCommand`/`BTreeReader` (indexed DBs: 10/10 lookups took an index plan and `prunedExact`, 30 index pages visited per 10 lookups, at both sizes; no-index copies: 10/10 full scans, 0 pruned calls) — the counters were removed before timing (`git diff src/` clean, all tests pass). Timing is in-process in one JVM per size: AeroSQL via `SqlParser.parse` + `Database.execute` per lookup (database opened once per cell, result string consumed by a sink checksum, no stdout printing); SQLite via sqlite-jdbc 3.47.2.0 (bundled SQLite 3.47.2) with a reused `PreparedStatement`. Per cell: 2 warmup batches discarded, then 7 timed batches — 1,000 lookups/batch indexed, 20/batch for the full scan (first 20 keys); median/min/max over the 7. All timed batches ran with the DB files in the OS page cache (4 MB / 41 MB; a cold-cache run was not done — `drop_caches` needs root). Machine: Intel Core i7-10510U (4 cores / 8 threads), 15.7 GiB RAM, Ubuntu 24.04.5 LTS (kernel 7.0.0-44), OpenJDK 21.0.13.1, JVM flags `-Xms256m -Xmx2g`, desktop machine with background load present.
 
 ```bash
 python3 bench/build_databases.py
@@ -296,7 +306,8 @@ CI runs the test suite on pushes/PRs and checks JaCoCo line coverage (`.github/w
 
 ## Contributing
 
-Small, focused fixes are welcome. If you change behavior, include or update a test (`mvn test`).
+Small, focused fixes are welcome. Run `mvn -o test` (JDK 21) before and after changes.
+If you change behavior, include or update a test. Report only measured results (no estimated numbers).
 
 ## License
 
