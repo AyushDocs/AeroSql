@@ -40,3 +40,30 @@ Per-table detail (named/matched/altered/missing per table):
 | first overflow page zeroed | alpha named 6000/matched 6000/altered 0/missing 0; beta named 4000/matched 4000/altered 0/missing 0; gamma named 1000/matched 1000/altered 0/missing 1 | alpha named 6000/matched 6000/altered 0/missing 0; beta named 4000/matched 4000/altered 0/missing 0; gamma named 1001/matched 1000/altered 1/missing 0; lost_and_found total 0 (matched per table: alpha 0, beta 0, gamma 0) |
 
 Input-unchanged check: all cases passed.
+
+## STEP 3 — valid-database corpus (real sqlite3 3.45.1)
+
+Corpus created with `/usr/bin/sqlite3` 3.45.1 (3.45.1 2024-01-30 ... ccalt1). Each file was (1) read by AeroSQL (`SELECT * FROM <table>` for each user table) and (2) run through `--recover` after the SQL-opaque validation/step-A changes, and compared (schema objects + rows, via `sqlite3` query) against the original. Results measured in that rerun:
+
+| File | Feature | AeroSQL read | `--recover` | Schema+rows equal (real sqlite3) |
+|---|---|---|---|---|
+| `autoincrement.db` | INTEGER PRIMARY KEY AUTOINCREMENT | READ_OK | reported undamaged, no file written (rows=51) | EQUAL |
+| `constraints.db` | FK / CHECK / UNIQUE / DEFAULT / composite PK / auto-indexes | READ_OK | reported undamaged, no file written (rows=30; auto-index row cross-checks skipped, index b-trees structurally validated) | EQUAL |
+| `deep_50k.db` | 50,001 rows, page size 1024 | READ_OK | reported undamaged, no file written (rows=50001) | EQUAL |
+| `empty.db` | empty tables + index | READ_OK | reported undamaged, no file written (rows=0) | EQUAL |
+| `expr_index.db` | expression index `lower(name)` | READ_OK (expression index skipped during resolution) | reported undamaged, no file written (rows=100; cross-check skipped) | EQUAL |
+| `generated.db` | VIRTUAL generated column | Unsupported feature (clear): `generated columns are not supported (table t)` | reported undamaged, no file written (rows=50) | EQUAL |
+| `many_columns.db` | 61 columns | READ_OK | reported undamaged, no file written (rows=20) | EQUAL |
+| `partial_index.db` | partial index (`WHERE v > 5`) | READ_OK | reported undamaged, no file written (rows=100; partial-index cross-check skipped) | EQUAL |
+| `strict.db` | STRICT table | READ_OK | reported undamaged, no file written (rows=50) | EQUAL |
+| `trigger.db` | trigger + log table | READ_OK | reported undamaged, no file written (rows=20) | EQUAL |
+| `view.db` | view | READ_OK (base table) | reported undamaged, no file written (rows=50) | EQUAL |
+| `without_rowid.db` | WITHOUT ROWID table (200 rows) | Unsupported feature (clear): `WITHOUT ROWID tables are not supported (root page 2 is an index b-tree)` | **refused**: `Refusing to salvage unsupported storage: table t is WITHOUT ROWID …` | n/a (refused, no file) |
+
+Notes:
+- `--recover` on a healthy file reports it undamaged and writes nothing (CLI: byte-identical copy only if an output path is explicitly given). Structural validation treats schema SQL text as opaque; index row cross-checks are skipped (with a report note) for index forms that cannot be decoded (expression/partial/auto), while index b-tree structure is still validated.
+- Wrong-corruption classifications fixed in the reader/schema-resolution pass: auto-index NULL SQL (skip unusable index), expression index (skip unsupported index form), WITHOUT ROWID silent empty read and generated-column row-shape error (both clear `UnsupportedFeatureException`).
+
+## Salvage schema regeneration / lost_and_found (limitations)
+
+When salvage must rebuild a damaged file, it preserves original schema SQL only when it validates; otherwise it regenerates a **bare `CREATE TABLE`** (plain column names; no types/constraints/STRICT/DEFAULT/CHECK/UNIQUE/FK/GENERATED/PRIMARY KEY), recreates only supported indexes, and does not preserve views/triggers or expression/partial indexes in salvage output. Rows that cannot be assigned to a named table (e.g. schema unreadable) go to a single SQLite-layout `lost_and_found(rootpgno, pgno, nfield, id, c0, …)` table with auto-assigned rowids; column names/types there are unknown and it may include rows from freed pages. Salvage refuses unsupported storage (WITHOUT ROWID / index-btree table storage) with a clear message naming the table, instead of writing an empty table.

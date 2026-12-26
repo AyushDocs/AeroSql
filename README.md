@@ -31,6 +31,8 @@ This is a learning project, not a production database.
 | Constraints | Parsed/handled partially; not full SQLite constraint enforcement |
 | Compatibility | Reads/writes SQLite-format files for the supported subset; not a drop-in SQLite replacement |
 | Overflow pages | Supported for tables and indexes (read and write); record payloads are capped at 64 MiB. Recovery policy: a row whose overflow chain is unreadable (broken/cyclic/out-of-range) is **dropped and counted** as skipped in the `--recover` report; normal reads of such a row fail with `DatabaseCorruptionException` naming the page and reason |
+
+Unsupported feature surface (valid-database corpus, real sqlite3 3.45.1): reads OK for normal tables, AUTOINCREMENT, many-column tables, empty tables, large (50k+ row, page-size-1024) tables, views/triggers present in schema (base tables readable), STRICT/partial-index schemas (table data readable). Clear `Unsupported feature` error (not corruption) for WITHOUT ROWID and generated-column tables. Expression/partial/auto indexes are skipped during query resolution when not usable. Healthy valid files are reported undamaged by `--recover` and are not rewritten; salvage (damaged files only) regenerates bare `CREATE TABLE` schema (drops views/triggers/constraints/defaults/STRICT/generated/partial+expression indexes) when it must rebuild, puts unassignable rows in SQLite-layout `lost_and_found`, and refuses WITHOUT ROWID/index-btree storage with a clear message.
 | Page sizes | Writes 4096-byte pages only; reads 512–65536-byte pages |
 | Auto-vacuum | Files using auto-vacuum/incremental-vacuum (pointer-map pages) are rejected as unsupported |
 
