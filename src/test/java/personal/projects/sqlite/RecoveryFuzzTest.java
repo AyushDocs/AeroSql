@@ -427,4 +427,229 @@ class RecoveryFuzzTest {
     void regressionSalvageTblNameMismatch_seed271828182_case466() throws Exception {
         regressionCase(271828182L, 466);
     }
+
+    // ---------- STEP 4 base variety ----------
+
+    private byte[] buildBaseNoIndex() throws Exception {
+        Path db = dir.resolve("fuzz-noindex-base.db");
+        try (Database database = Database.open(db.toString())) {
+            exec(database, "CREATE TABLE alpha(id INTEGER, v TEXT)");
+            exec(database, "CREATE TABLE beta(id INTEGER, n INTEGER)");
+            BTreeWriter writer = new BTreeWriter(database);
+            int alphaRoot = rootPage(database, "alpha");
+            int betaRoot = rootPage(database, "beta");
+            for (long i = 1; i <= ALPHA_ROWS; i++) {
+                String v = "a-" + i + "-" + "x".repeat(50);
+                writer.insertRowWithId(alphaRoot, i, Arrays.asList(i, v));
+            }
+            for (long i = 1; i <= OVERFLOW_ROWS; i++) {
+                String v = "overflow-" + i + "-" + "O".repeat(20000);
+                long id = ALPHA_ROWS + i;
+                writer.insertRowWithId(alphaRoot, id, Arrays.asList(id, v));
+            }
+            for (long i = 1; i <= BETA_ROWS; i++) {
+                writer.insertRowWithId(betaRoot, i, Arrays.asList(i, i * 7));
+            }
+        }
+        return Files.readAllBytes(db);
+    }
+
+    private static void sqliteExec(Path db, String sql) throws Exception {
+        ProcessBuilder pb = new ProcessBuilder("sqlite3", db.toString());
+        pb.redirectErrorStream(true);
+        Process p = pb.start();
+        p.getOutputStream().write(sql.getBytes(StandardCharsets.UTF_8));
+        p.getOutputStream().close();
+        String out = new String(p.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+        boolean finished = p.waitFor(30, TimeUnit.SECONDS);
+        if (!finished || p.exitValue() != 0) {
+            throw new RuntimeException("sqlite3 failed: " + out);
+        }
+    }
+
+    private byte[] buildBasePage1024() throws Exception {
+        Path db = dir.resolve("fuzz-p1024-base.db");
+        Files.deleteIfExists(db);
+        sqliteExec(db, "PRAGMA page_size=1024; CREATE TABLE alpha(id INTEGER, v TEXT); CREATE INDEX idx_alpha_v ON alpha(v); CREATE TABLE beta(id INTEGER, n INTEGER);");
+        try (Database database = Database.open(db.toString())) {
+            exec(database, "SELECT * FROM alpha"); // no-op open sanity not needed
+        }
+        try (Database database = Database.open(db.toString())) {
+            BTreeWriter writer = new BTreeWriter(database);
+            int alphaRoot = rootPage(database, "alpha");
+            int betaRoot = rootPage(database, "beta");
+            int indexRoot = -1;
+            BTreeReader reader = new BTreeReader(database.memoryMap(), database.pageSize());
+            for (BTreeReader.Row row : reader.readTable(1)) {
+                if (row.columns().size() >= 4 && "idx_alpha_v".equals(row.columns().get(1))) {
+                    indexRoot = ((Number) row.columns().get(3)).intValue();
+                }
+            }
+            assertTrue(indexRoot > 0);
+            for (long i = 1; i <= ALPHA_ROWS; i++) {
+                String v = "a-" + i + "-" + "x".repeat(50);
+                writer.insertRowWithId(alphaRoot, i, Arrays.asList(i, v));
+                writer.insertIndexKey(indexRoot, List.of(v), i);
+            }
+            for (long i = 1; i <= OVERFLOW_ROWS; i++) {
+                String v = "overflow-" + i + "-" + "O".repeat(20000);
+                long id = ALPHA_ROWS + i;
+                writer.insertRowWithId(alphaRoot, id, Arrays.asList(id, v));
+                writer.insertIndexKey(indexRoot, List.of(v), id);
+            }
+            for (long i = 1; i <= BETA_ROWS; i++) {
+                writer.insertRowWithId(betaRoot, i, Arrays.asList(i, i * 7));
+            }
+        }
+        return Files.readAllBytes(db);
+    }
+
+    private byte[] buildBaseDeep50k() throws Exception {
+        Path db = dir.resolve("fuzz-deep-base.db");
+        Files.deleteIfExists(db);
+        sqliteExec(db, "PRAGMA page_size=1024; CREATE TABLE t(id INTEGER, v TEXT);");
+        try (Database database = Database.open(db.toString())) {
+            BTreeWriter writer = new BTreeWriter(database);
+            int root = rootPage(database, "t");
+            for (long i = 1; i <= 50001; i++) {
+                String v = "value-" + i + "-" + "x".repeat(30);
+                writer.insertRowWithId(root, i, Arrays.asList(i, v));
+            }
+        }
+        return Files.readAllBytes(db);
+    }
+
+    private void recoverFuzzOnBase(byte[] base, long seed, int caseCount, int originalRows, String label) throws Exception {
+        requireSqlite3();
+        List<Corruption> cases = corruptions(base, seed, caseCount);
+        List<String> failures = new ArrayList<>();
+        int fully = 0, partial = 0, emptyValid = 0;
+        for (Corruption c : cases) {
+            StringBuilder failure = new StringBuilder();
+            // inline recoverCase logic but with custom original row count
+            Path damaged = dir.resolve("fuzz-damaged.db");
+            Path out = dir.resolve("fuzz-out.db");
+            Files.write(damaged, c.data());
+            String hashBefore = sha256(c.data());
+            long start = System.nanoTime();
+            DatabaseRecovery.RecoveryReport report;
+            try {
+                report = DatabaseRecovery.recover(damaged, out);
+            } catch (Throwable t) {
+                failures.add("case " + c.index() + " (" + c.description() + "): threw " + t.getClass().getSimpleName() + ": " + t.getMessage());
+                continue;
+            }
+            long elapsedMs = (System.nanoTime() - start) / 1_000_000;
+            if (elapsedMs > CASE_TIMEOUT_MS) {
+                failures.add("case " + c.index() + " (" + c.description() + "): took " + elapsedMs + "ms");
+                continue;
+            }
+            if (!hashBefore.equals(sha256(Files.readAllBytes(damaged)))) {
+                failures.add("case " + c.index() + " (" + c.description() + "): input file modified");
+                continue;
+            }
+            String integrity = sqlite3Integrity(out);
+            if (!integrity.equals("0:ok")) {
+                failures.add("case " + c.index() + " (" + c.description() + "): integrity " + integrity);
+                continue;
+            }
+            Files.deleteIfExists(out);
+            long rows = report.rows();
+            if (rows == originalRows) fully++;
+            else if (rows > 0) partial++;
+            else emptyValid++;
+        }
+        System.out.println("FUZZ-RECOVER(" + label + ") seed=" + seed + " fully=" + fully + " partial=" + partial
+                + " emptyValid=" + emptyValid + " failures=" + failures.size());
+        for (String f : failures) System.out.println("FUZZ-RECOVER-FAIL " + f);
+        assertTrue(failures.isEmpty(), () -> failures.size() + " fuzz failures:\n" + String.join("\n", failures));
+    }
+
+    private void readerFuzzOnBase(byte[] base, long seed, int caseCount, String label) throws Exception {
+        requireSqlite3();
+        List<Corruption> cases = corruptions(base, seed, caseCount);
+        List<String> failures = new ArrayList<>();
+        int[] outerConverted = {0};
+        int cleared = 0;
+        for (Corruption c : cases) {
+            int before = failures.size();
+            Path damaged = dir.resolve("fuzz-reader.db");
+            Files.write(damaged, c.data());
+            long start = System.nanoTime();
+            try (Database database = Database.open(damaged.toString())) {
+                BTreeReader reader = new BTreeReader(database.memoryMap(), database.pageSize());
+                // discover table names
+                List<String> names = new ArrayList<>();
+                try {
+                    for (BTreeReader.Row row : reader.readTable(1)) {
+                        if (row.columns().size() >= 2 && "table".equals(row.columns().get(0))) {
+                            String n = String.valueOf(row.columns().get(1));
+                            if (!n.startsWith("sqlite_")) names.add(n);
+                        }
+                    }
+                } catch (Throwable ignored) { names = List.of("alpha", "beta"); }
+                if (names.isEmpty()) names = List.of("alpha", "beta");
+                for (String table : names) {
+                    try {
+                        database.execute(SqlParser.parse("SELECT * FROM " + table).get(0));
+                    } catch (DatabaseCorruptionException e) {
+                        if (e.wasConverted()) { outerConverted[0]++; failures.add("case " + c.index() + " outer converted " + e.getMessage()); }
+                    } catch (Throwable t) {
+                        if (!(t instanceof IOException) && !(t instanceof personal.projects.sqlite.exceptions.UnsupportedFeatureException)) {
+                            failures.add("case " + c.index() + " threw " + t.getClass().getName() + ": " + t.getMessage());
+                        }
+                    }
+                }
+            } catch (DatabaseCorruptionException e) {
+                if (e.wasConverted()) { outerConverted[0]++; failures.add("case " + c.index() + " open outer converted " + e.getMessage()); }
+            } catch (Throwable t) {
+                if (!(t instanceof IOException) && !(t instanceof personal.projects.sqlite.exceptions.UnsupportedFeatureException)) {
+                    failures.add("case " + c.index() + " open threw " + t.getClass().getName() + ": " + t.getMessage());
+                }
+            }
+            long elapsedMs = (System.nanoTime() - start) / 1_000_000;
+            if (elapsedMs > CASE_TIMEOUT_MS) failures.add("case " + c.index() + " took " + elapsedMs + "ms");
+            if (failures.size() == before) cleared++;
+        }
+        System.out.println("FUZZ-READER(" + label + ") seed=" + seed + " cases=" + cases.size()
+                + " cleared=" + cleared + " outerConverted=" + outerConverted[0] + " failures=" + failures.size());
+        for (String f : failures) System.out.println("FUZZ-READER-FAIL " + f);
+        assertTrue(failures.isEmpty(), () -> failures.size() + " reader fuzz failures:\n" + String.join("\n", failures));
+    }
+
+    @Test
+    void recoverFuzz_noIndex_seed919191() throws Exception {
+        byte[] base = buildBaseNoIndex();
+        recoverFuzzOnBase(base, 919191L, Integer.parseInt(System.getenv().getOrDefault("FUZZ_CASES", "50")), ORIGINAL_ROWS, "noIndex");
+    }
+
+    @Test
+    void readerFuzz_noIndex_seed919191() throws Exception {
+        byte[] base = buildBaseNoIndex();
+        readerFuzzOnBase(base, 919191L, Integer.parseInt(System.getenv().getOrDefault("FUZZ_CASES", "50")), "noIndex");
+    }
+
+    @Test
+    void recoverFuzz_pageSize1024_seed828282() throws Exception {
+        byte[] base = buildBasePage1024();
+        recoverFuzzOnBase(base, 828282L, Integer.parseInt(System.getenv().getOrDefault("FUZZ_CASES", "50")), ORIGINAL_ROWS, "page1024");
+    }
+
+    @Test
+    void readerFuzz_pageSize1024_seed828282() throws Exception {
+        byte[] base = buildBasePage1024();
+        readerFuzzOnBase(base, 828282L, Integer.parseInt(System.getenv().getOrDefault("FUZZ_CASES", "50")), "page1024");
+    }
+
+    @Test
+    void recoverFuzz_deep50k_seed737373() throws Exception {
+        byte[] base = buildBaseDeep50k();
+        recoverFuzzOnBase(base, 737373L, Integer.parseInt(System.getenv().getOrDefault("FUZZ_CASES", "50")), 50001, "deep50k");
+    }
+
+    @Test
+    void readerFuzz_deep50k_seed737373() throws Exception {
+        byte[] base = buildBaseDeep50k();
+        readerFuzzOnBase(base, 737373L, Integer.parseInt(System.getenv().getOrDefault("FUZZ_CASES", "50")), "deep50k");
+    }
 }
