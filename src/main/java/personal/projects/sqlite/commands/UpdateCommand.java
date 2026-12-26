@@ -34,7 +34,7 @@ public class UpdateCommand implements Command {
     }
 
     private CommandResult executeUpdate(CommandContext context, UpdateStatement update) {
-        TableSchema schema = TableSchema.resolve(context.reader(), update.table());
+        TableSchema schema = context.database().resolveSchema(context.reader(), update.table());
         List<String> tableColumns = schema.columns();
 
         for (UpdateStatement.Assignment assignment : update.assignments()) {

@@ -63,7 +63,7 @@ public class InsertCommand implements Command {
     private CommandResult executeInsert(CommandContext context, InsertStatement insert) {
         String tableName = insert.table();
 
-        TableSchema schema = TableSchema.resolve(context.reader(), tableName);
+        TableSchema schema = context.database().resolveSchema(context.reader(), tableName);
         int rootPage = schema.rootPage();
         List<String> tableColumns = schema.columns();
 

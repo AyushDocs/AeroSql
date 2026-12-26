@@ -16,6 +16,17 @@ final class TableBTree {
     private final Database database;
     private final PageAccess pages;
 
+    /**
+     * Cached next-rowid per table root page.
+     * <p>
+     * {@link #nextRowId(int)} used to scan the whole table on every call, making bulk insert
+     * O(n²).  The cache remembers the next rowid to hand out so each insert is O(1) amortised.
+     * It is seeded lazily on first use and updated whenever a row is inserted with an explicit
+     * id, so it never hands out a rowid that already exists.  All access happens through the
+     * synchronized {@link BTreeWriter} methods, so the map itself need not be concurrent.
+     */
+    private final Map<Integer, Long> nextRowIdByRoot = new HashMap<>();
+
     TableBTree(Database database, PageAccess pages) {
         this.database = database;
         this.pages = pages;
@@ -27,9 +38,19 @@ final class TableBTree {
         return pageNo;
     }
 
+    /** Return the next unused rowid for the table rooted at {@code rootPage}, O(1) after the first call. */
     long nextRowId(int rootPage) {
+        Long cached = nextRowIdByRoot.get(rootPage);
+        if (cached != null) {
+            nextRowIdByRoot.put(rootPage, cached + 1);
+            return cached;
+        }
+        // First use for this table: scan once to seed the cache.
         BTreeReader reader = new BTreeReader(pages.buf(), pages.pageSize());
-        return reader.readTable(rootPage).stream().mapToLong(BTreeReader.Row::rowId).max().orElse(0) + 1;
+        long max = reader.readTable(rootPage).stream().mapToLong(BTreeReader.Row::rowId).max().orElse(0L);
+        long next = max + 1;
+        nextRowIdByRoot.put(rootPage, next + 1);
+        return next;
     }
 
     void insertRowWithId(int rootPage, long rowId, List<Object> values) {
@@ -41,6 +62,9 @@ final class TableBTree {
             splitRootAsInterior(rootPage, splits);
         }
         database.bumpChangeCounter();
+        // Keep the nextRowId cache honest when a row is inserted with an explicit id
+        // (e.g. a CREATE TABLE schema record or a user-supplied id larger than the cache).
+        nextRowIdByRoot.merge(rootPage, rowId + 1, Math::max);
     }
 
     int deleteRows(int rootPage, Set<Long> rowIds) {
@@ -284,6 +308,7 @@ final class TableBTree {
     }
 
     void freeTree(int rootPage) {
+        nextRowIdByRoot.remove(rootPage);
         for (int head : pages.collectOverflowHeads(rootPage)) {
             pages.freeOverflowChain(head);
         }

@@ -40,6 +40,7 @@ public class CreateTableHandler {
         long rowId = writer.nextRowId(1);
         List<Object> schemaRecord = List.of("table", tableName, tableName, (long) rootPage, fullCommand);
         writer.insertRowWithId(1, rowId, schemaRecord);
+        context.database().invalidateAllSchemas();
         return CommandResult.success("Table " + tableName + " created.");
     }
 
@@ -66,6 +67,7 @@ public class CreateTableHandler {
         long rowId = writer.nextRowId(1);
         List<Object> schemaRecord = List.of("table", tableName, tableName, (long) rootPage, statement.toSql());
         writer.insertRowWithId(1, rowId, schemaRecord);
+        context.database().invalidateAllSchemas();
         return CommandResult.success("Table " + tableName + " created.");
     }
 

@@ -58,7 +58,7 @@ public class SelectCommand implements Command {
 
     private CommandResult executeSelect(CommandContext context, SelectStatement select) {
         String tableName = select.table();
-        TableSchema schema = TableSchema.resolve(context.reader(), tableName);
+        TableSchema schema = context.database().resolveSchema(context.reader(), tableName);
         int rootPage = schema.rootPage();
         List<String> tableColumns = schema.columns();
 
@@ -108,9 +108,9 @@ public class SelectCommand implements Command {
         ConsoleTable table = new ConsoleTable(headers);
         for (BTreeReader.Row row : window) {
             List<Object> projected = projectKey(row, columnIndexes, allColumns);
-            if (projected.size() != headers.size()) {
+            if (projected.size() > headers.size()) {
                 throw new personal.projects.sqlite.exceptions.DatabaseCorruptionException(-1,
-                        "row column count (" + projected.size() + ") does not match schema column count ("
+                        "row column count (" + projected.size() + ") exceeds schema column count ("
                                 + headers.size() + ")");
             }
             table.addRow(projected);

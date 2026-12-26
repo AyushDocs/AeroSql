@@ -34,7 +34,7 @@ public class DeleteCommand implements Command {
     }
 
     private CommandResult executeDelete(CommandContext context, DeleteStatement delete) {
-        TableSchema schema = TableSchema.resolve(context.reader(), delete.table());
+        TableSchema schema = context.database().resolveSchema(context.reader(), delete.table());
         List<String> tableColumns = schema.columns();
 
         List<BTreeReader.Row> rows = context.reader().readTable(schema.rootPage());

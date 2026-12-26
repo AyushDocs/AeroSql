@@ -8,6 +8,7 @@ import java.nio.channels.FileChannel;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -18,6 +19,7 @@ import personal.projects.sqlite.commands.Command;
 import personal.projects.sqlite.commands.CommandContext;
 import personal.projects.sqlite.commands.CommandRegistry;
 import personal.projects.sqlite.commands.CommandResult;
+import personal.projects.sqlite.commands.TableSchema;
 import personal.projects.sqlite.exceptions.CommandNotFound;
 import personal.projects.sqlite.parser.Statement;
 import personal.projects.sqlite.utils.DatabaseHeaderParser;
@@ -49,6 +51,14 @@ public class Database implements AutoCloseable {
     @Getter
     @Accessors(fluent = true)
     private final Set<Integer> freePages = ConcurrentHashMap.newKeySet();
+
+    /**
+     * Schema cache, keyed by lower-case table name.  Populated lazily by
+     * {@link #resolveSchema(BTreeReader, String)} and invalidated when DDL changes
+     * the schema, so bulk INSERT / SELECT no longer re-reads sqlite_master every call.
+     */
+    private final Map<String, TableSchema> schemaCache = new ConcurrentHashMap<>();
+
     @Getter
     @Accessors(fluent = true)
     private final String path;
@@ -68,6 +78,28 @@ public class Database implements AutoCloseable {
             header = DatabaseHeaderParser.parse(headerBytes);
         }
         return header;
+    }
+
+    /**
+     * Resolve a table's schema, caching the result so repeated access (e.g. one INSERT
+     * per row in a bulk load) does not re-read sqlite_master every time.
+     * <p>
+     * The cache is invalidated by {@link #invalidateSchema(String)} and
+     * {@link #invalidateAllSchemas()}, which callers must invoke after DDL.
+     */
+    public TableSchema resolveSchema(BTreeReader reader, String tableName) {
+        return schemaCache.computeIfAbsent(tableName.toLowerCase(Locale.ROOT),
+                tn -> TableSchema.resolve(reader, tn));
+    }
+
+    /** Drop the cached schema for a single table (call after DDL on that table). */
+    public void invalidateSchema(String tableName) {
+        schemaCache.remove(tableName.toLowerCase(Locale.ROOT));
+    }
+
+    /** Drop all cached schemas (call after any DDL when the affected table is not known). */
+    public void invalidateAllSchemas() {
+        schemaCache.clear();
     }
 
     public static Database open(String path) throws IOException {

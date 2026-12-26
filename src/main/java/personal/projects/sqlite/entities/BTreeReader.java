@@ -336,8 +336,12 @@ public class BTreeReader {
 
     private List<Row> readTableLeafRows(int pageNo) {
         List<Row> rows = new ArrayList<>();
-        for (int off : cellPointers(pageNo, headerLen(PageType.LEAF_TABLE))) {
-            SegmentReader reader = new SegmentReader(pageSlice(pageStart(pageNo)));
+        // Reuse a single SegmentReader for the whole page instead of allocating a new one
+        // (with a fresh pageSlice().duplicate()) per cell.  For a 1M-row table this avoids
+        // ~1M duplicate() allocations.
+        SegmentReader reader = new SegmentReader(pageSlice(pageStart(pageNo)));
+        int headerLen = headerLen(PageType.LEAF_TABLE);
+        for (int off : cellPointers(pageNo, headerLen)) {
             if (off < 0 || off >= pageSize) {
                 throw new DatabaseCorruptionException(pageNo, "table leaf cell offset out of bounds: " + off);
             }

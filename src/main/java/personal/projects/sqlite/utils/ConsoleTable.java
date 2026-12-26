@@ -82,6 +82,7 @@ public class ConsoleTable {
     }
 
     private String pad(String text, int width) {
-        return String.format("%-" + width + "s", text);
+        if (text.length() >= width) return text;
+        return text + " ".repeat(width - text.length());
     }
 }

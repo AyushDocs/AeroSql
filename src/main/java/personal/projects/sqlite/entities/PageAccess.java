@@ -136,12 +136,14 @@ final class PageAccess {
                     context + ": invalid payload size " + payloadSize);
         }
         int local = localPayloadSize(payloadSize, index);
+        if (local == payloadSize) {
+            // Fast path: payload fits entirely on this page, no overflow chain.
+            // Avoid the intermediate byte[] allocation and System.arraycopy.
+            return new PayloadRead(reader.readNBytes((int) payloadSize), 0);
+        }
         byte[] out = new byte[(int) payloadSize];
         byte[] localBytes = reader.readNBytes(local);
         System.arraycopy(localBytes, 0, out, 0, local);
-        if (local == payloadSize) {
-            return new PayloadRead(out, 0);
-        }
         int firstOverflow = reader.readInt();
         int copied = local;
         int remaining = (int) payloadSize - copied;
