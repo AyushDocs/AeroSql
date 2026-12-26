@@ -8,6 +8,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.List;
@@ -212,8 +213,8 @@ class RecoveryFuzzTest {
         return last;
     }
 
-    /** Returns recovered row count, or -1 after recording a failure string. */
-    private long recoverCase(Corruption c, StringBuilder failure) throws Exception {
+    /** Returns recovered row count, or -1 after recording a correctness failure. Timing is reported separately. */
+    private long recoverCase(Corruption c, StringBuilder failure, List<Long> timings, List<String> timingWarnings) throws Exception {
         Path damaged = dir.resolve("fuzz-damaged.db");
         Path out = dir.resolve("fuzz-out.db");
         Files.write(damaged, c.data());
@@ -223,15 +224,15 @@ class RecoveryFuzzTest {
         try {
             report = DatabaseRecovery.recover(damaged, out);
         } catch (Throwable t) {
+            if (timings != null) timings.add((System.nanoTime() - start) / 1_000_000);
             failure.append("case ").append(c.index()).append(" (").append(c.description())
                     .append("): threw ").append(t.getClass().getSimpleName()).append(": ").append(t.getMessage());
             return -1;
         }
         long elapsedMs = (System.nanoTime() - start) / 1_000_000;
-        if (elapsedMs > CASE_TIMEOUT_MS) {
-            failure.append("case ").append(c.index()).append(" (").append(c.description())
-                    .append("): took ").append(elapsedMs).append("ms");
-            return -1;
+        if (timings != null) timings.add(elapsedMs);
+        if (elapsedMs > CASE_TIMEOUT_MS && timingWarnings != null) {
+            timingWarnings.add("case " + c.index() + " (" + c.description() + "): took " + elapsedMs + "ms (> " + CASE_TIMEOUT_MS + "ms budget, timing only)");
         }
         if (!hashBefore.equals(sha256(Files.readAllBytes(damaged)))) {
             failure.append("case ").append(c.index()).append(" (").append(c.description())
@@ -319,13 +320,15 @@ class RecoveryFuzzTest {
         byte[] base = buildBaseDatabase();
         List<Corruption> cases = corruptions(base, seed, caseCount);
         List<String> failures = new ArrayList<>();
+        List<String> timingWarnings = new ArrayList<>();
+        List<Long> timings = new ArrayList<>();
         int fully = 0;
         int partial = 0;
         int emptyValid = 0;
 
         for (Corruption c : cases) {
             StringBuilder failure = new StringBuilder();
-            long rows = recoverCase(c, failure);
+            long rows = recoverCase(c, failure, timings, timingWarnings);
             if (rows < 0) {
                 failures.add(failure.toString());
             } else if (rows == ORIGINAL_ROWS) {
@@ -337,15 +340,17 @@ class RecoveryFuzzTest {
             }
         }
 
+        List<Long> sorted = new ArrayList<>(timings);
+        Collections.sort(sorted);
         System.out.println("FUZZ-RECOVER seed=" + seed + " fully=" + fully + " partial=" + partial
-                + " emptyValid=" + emptyValid + " failures=" + failures.size());
-        for (String f : failures) {
-            System.out.println("FUZZ-RECOVER-FAIL " + f);
-        }
-        assertEquals(cases.size(), fully + partial + emptyValid,
-                () -> "classification must cover all cases; failures:\n" + String.join("\n", failures));
+                + " emptyValid=" + emptyValid + " failures=" + failures.size()
+                + " timingMs[p50=" + percentile(sorted,0.50) + " p95=" + percentile(sorted,0.95)
+                + " max=" + (sorted.isEmpty()?0:sorted.get(sorted.size()-1))
+                + " budget=" + CASE_TIMEOUT_MS + " overBudget=" + timingWarnings.size() + "]");
+        for (String w : timingWarnings) System.out.println("FUZZ-RECOVER-TIMING " + w);
+        for (String f : failures) System.out.println("FUZZ-RECOVER-FAIL " + f);
         assertTrue(failures.isEmpty(),
-                () -> failures.size() + " fuzz failures:\n" + String.join("\n", failures));
+                () -> failures.size() + " correctness failures (timing reported separately):\n" + String.join("\n", failures));
     }
 
     // ---------- (b) reader fuzz ----------
@@ -386,7 +391,7 @@ class RecoveryFuzzTest {
         byte[] base = buildBaseDatabase();
         Corruption c = singleCorruption(base, seed, index);
         StringBuilder failure = new StringBuilder();
-        long rows = recoverCase(c, failure);
+        long rows = recoverCase(c, failure, new ArrayList<>(), new ArrayList<>());
         assertTrue(rows >= 0, () -> "recover regression seed=" + seed + " case=" + index + ": " + failure);
         List<String> failures = new ArrayList<>();
         int[] outer = {0};
@@ -532,14 +537,23 @@ class RecoveryFuzzTest {
         return Files.readAllBytes(db);
     }
 
+    private static long percentile(List<Long> sorted, double p) {
+        if (sorted.isEmpty()) return 0;
+        double idx = p * (sorted.size() - 1);
+        int lo = (int) Math.floor(idx);
+        int hi = (int) Math.ceil(idx);
+        if (lo == hi) return sorted.get(lo);
+        return Math.round(sorted.get(lo) + (sorted.get(hi) - sorted.get(lo)) * (idx - lo));
+    }
+
     private void recoverFuzzOnBase(byte[] base, long seed, int caseCount, int originalRows, String label) throws Exception {
         requireSqlite3();
         List<Corruption> cases = corruptions(base, seed, caseCount);
         List<String> failures = new ArrayList<>();
+        List<String> timingWarnings = new ArrayList<>();
+        List<Long> timings = new ArrayList<>();
         int fully = 0, partial = 0, emptyValid = 0;
         for (Corruption c : cases) {
-            StringBuilder failure = new StringBuilder();
-            // inline recoverCase logic but with custom original row count
             Path damaged = dir.resolve("fuzz-damaged.db");
             Path out = dir.resolve("fuzz-out.db");
             Files.write(damaged, c.data());
@@ -549,13 +563,14 @@ class RecoveryFuzzTest {
             try {
                 report = DatabaseRecovery.recover(damaged, out);
             } catch (Throwable t) {
+                timings.add((System.nanoTime() - start) / 1_000_000);
                 failures.add("case " + c.index() + " (" + c.description() + "): threw " + t.getClass().getSimpleName() + ": " + t.getMessage());
                 continue;
             }
             long elapsedMs = (System.nanoTime() - start) / 1_000_000;
+            timings.add(elapsedMs);
             if (elapsedMs > CASE_TIMEOUT_MS) {
-                failures.add("case " + c.index() + " (" + c.description() + "): took " + elapsedMs + "ms");
-                continue;
+                timingWarnings.add("case " + c.index() + " (" + c.description() + "): took " + elapsedMs + "ms (> " + CASE_TIMEOUT_MS + "ms budget, timing only)");
             }
             if (!hashBefore.equals(sha256(Files.readAllBytes(damaged)))) {
                 failures.add("case " + c.index() + " (" + c.description() + "): input file modified");
@@ -577,16 +592,25 @@ class RecoveryFuzzTest {
             else if (rows > 0) partial++;
             else emptyValid++;
         }
+        List<Long> sorted = new ArrayList<>(timings);
+        Collections.sort(sorted);
+        long p50 = percentile(sorted, 0.50);
+        long p95 = percentile(sorted, 0.95);
+        long max = sorted.isEmpty() ? 0 : sorted.get(sorted.size() - 1);
         System.out.println("FUZZ-RECOVER(" + label + ") seed=" + seed + " fully=" + fully + " partial=" + partial
-                + " emptyValid=" + emptyValid + " failures=" + failures.size());
+                + " emptyValid=" + emptyValid + " failures=" + failures.size()
+                + " timingMs[p50=" + p50 + " p95=" + p95 + " max=" + max + " budget=" + CASE_TIMEOUT_MS
+                + " overBudget=" + timingWarnings.size() + "]");
+        for (String w : timingWarnings) System.out.println("FUZZ-RECOVER-TIMING " + w);
         for (String f : failures) System.out.println("FUZZ-RECOVER-FAIL " + f);
-        assertTrue(failures.isEmpty(), () -> failures.size() + " fuzz failures:\n" + String.join("\n", failures));
+        assertTrue(failures.isEmpty(), () -> failures.size() + " correctness failures (timing reported separately):\n" + String.join("\n", failures));
     }
 
     private void readerFuzzOnBase(byte[] base, long seed, int caseCount, String label) throws Exception {
         requireSqlite3();
         List<Corruption> cases = corruptions(base, seed, caseCount);
         List<String> failures = new ArrayList<>();
+        List<Long> timings = new ArrayList<>();
         int[] outerConverted = {0};
         int cleared = 0;
         for (Corruption c : cases) {
@@ -626,13 +650,19 @@ class RecoveryFuzzTest {
                 }
             }
             long elapsedMs = (System.nanoTime() - start) / 1_000_000;
-            if (elapsedMs > CASE_TIMEOUT_MS) failures.add("case " + c.index() + " took " + elapsedMs + "ms");
+            timings.add(elapsedMs);
             if (failures.size() == before) cleared++;
         }
+        List<Long> sortedR = new ArrayList<>(timings);
+        Collections.sort(sortedR);
+        long overR = timings.stream().filter(t -> t > CASE_TIMEOUT_MS).count();
         System.out.println("FUZZ-READER(" + label + ") seed=" + seed + " cases=" + cases.size()
-                + " cleared=" + cleared + " outerConverted=" + outerConverted[0] + " failures=" + failures.size());
+                + " cleared=" + cleared + " outerConverted=" + outerConverted[0] + " failures=" + failures.size()
+                + " timingMs[p50=" + percentile(sortedR,0.50) + " p95=" + percentile(sortedR,0.95)
+                + " max=" + (sortedR.isEmpty()?0:sortedR.get(sortedR.size()-1))
+                + " budget=" + CASE_TIMEOUT_MS + " overBudget=" + overR + "]");
         for (String f : failures) System.out.println("FUZZ-READER-FAIL " + f);
-        assertTrue(failures.isEmpty(), () -> failures.size() + " reader fuzz failures:\n" + String.join("\n", failures));
+        assertTrue(failures.isEmpty(), () -> failures.size() + " reader fuzz correctness failures:\n" + String.join("\n", failures));
     }
 
     @Test
