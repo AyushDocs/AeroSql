@@ -30,13 +30,21 @@ This is a learning project, not a production database.
 | Storage | `MappedByteBuffer`-backed pages; Java `MappedByteBuffer` mappings are limited to 2 GB per mapping |
 | Constraints | Parsed/handled partially; not full SQLite constraint enforcement |
 | Compatibility | Reads/writes SQLite-format files for the supported subset; not a drop-in SQLite replacement |
-| Overflow pages | Supported for tables and indexes (read and write); record payloads are capped at 64 MiB. Recovery policy: a row whose overflow chain is unreadable (broken/cyclic/out-of-range) is **dropped and counted** as skipped in the `--recover` report; normal reads of such a row fail with `DatabaseCorruptionException` naming the page and reason |
+| Overflow pages | Supported for tables and indexes (read and write); record payloads are capped at 64 MiB. Recovery policy: a row whose overflow chain is unreadable (broken/cyclic/out-of-range) is **dropped and counted** as skipped in the `--recover` report; normal reads of such a row fail with `DatabaseCorruptionException` naming the page and reason. |
+| Page sizes | Writes 4096-byte pages only; reads 512–65536-byte pages. |
+| Auto-vacuum | Files using auto-vacuum/incremental-vacuum (pointer-map pages) are rejected as unsupported. |
+| BLOB literals | Not supported in SQL (`X'..'` not accepted by the parser). |
+| Recovery (known open issue) | `--recover` output passed `PRAGMA integrity_check` (real sqlite3) in the measured fixed-corruption and fuzz runs except 2 of 1,500 held-out noIndex corruption cases (500 cases each, seeds 555777999/246801357/112233445), where salvage produced a file that real SQLite reported as malformed: seed `246801357` case `168` (`byte-flips[39527,67493,19575,119971,]`) and seed `112233445` case `222` (`byte-flips[6337,41598,24732,111989,64609,102225,12043,21564,76979,43574,79752,]`). Cause not yet diagnosed. Reproduce: `FUZZ_SEED=<seed> FUZZ_CASES=500 mvn -o -pl . test -Dtest=RecoveryFuzzTest#recoverFuzz_noIndex_seed919191`. |
 
-Unsupported feature surface (valid-database corpus, real sqlite3 3.45.1): reads OK for normal tables, AUTOINCREMENT, many-column tables, empty tables, large (50k+ row, page-size-1024) tables, views/triggers present in schema (base tables readable), STRICT/partial-index schemas (table data readable). Clear `Unsupported feature` error (not corruption) for WITHOUT ROWID and generated-column tables. Expression/partial/auto indexes are skipped during query resolution when not usable. Healthy valid files are reported undamaged by `--recover` and are not rewritten; salvage (damaged files only) regenerates bare `CREATE TABLE` schema (drops views/triggers/constraints/defaults/STRICT/generated/partial+expression indexes) when it must rebuild, puts unassignable rows in SQLite-layout `lost_and_found`, and refuses WITHOUT ROWID/index-btree storage with a clear message.
-| Page sizes | Writes 4096-byte pages only; reads 512–65536-byte pages |
-| Auto-vacuum | Files using auto-vacuum/incremental-vacuum (pointer-map pages) are rejected as unsupported |
-| BLOB literals | Not supported in SQL (`X'..'` not accepted by the parser) |
-| Recovery (known open issue) | `--recover` output passed `PRAGMA integrity_check` (real sqlite3) in all measured runs except 2 of 1,500 held-out noIndex corruption cases (500 cases each, seeds 555777999/246801357/112233445), where salvage produced a file that real SQLite reports as malformed: seed `246801357` case `168` (`byte-flips[39527,67493,19575,119971,]`) and seed `112233445` case `222` (`byte-flips[6337,41598,24732,111989,64609,102225,12043,21564,76979,43574,79752,]`). Cause not yet diagnosed. Reproduce: `FUZZ_SEED=<seed> FUZZ_CASES=500 mvn -o -pl . test -Dtest=RecoveryFuzzTest#recoverFuzz_noIndex_seed919191` (or run the case through `DatabaseRecovery.recover` on the same noIndex base/corruption stream). |
+**Unsupported feature surface (measured against a valid-database corpus with real sqlite3 3.45.1):**
+
+| Feature | Behavior |
+|---|---|
+| Normal tables, AUTOINCREMENT, many-column tables, empty tables, large (50k+ row, page-size 1024) tables, views/triggers in schema (base tables readable), STRICT/partial-index schemas (table data readable) | Reads OK |
+| WITHOUT ROWID, generated columns | Clear `Unsupported feature` error (not corruption) |
+| Expression/partial/auto indexes | Skipped during query resolution when not usable; index row cross-check skipped during recovery validation (index b-tree structure still validated) |
+| `--recover` on a healthy valid file | Reported undamaged, not rewritten (fast path validates structure; schema SQL treated as opaque) |
+| `--recover` salvage (damaged files only) | Rebuilds a fresh DB; regenerates bare `CREATE TABLE` when schema SQL cannot be preserved (drops constraints/views/triggers/defaults/STRICT/generated/PK shape beyond columns); recreates only supported indexes; puts unassignable rows in `lost_and_found(rootpgno,pgno,nfield,id,c0,...)`; refuses WITHOUT ROWID/index-btree storage with a clear message |
 
 ## Prerequisites
 
