@@ -638,37 +638,37 @@ class RecoveryFuzzTest {
     @Test
     void recoverFuzz_noIndex_seed919191() throws Exception {
         byte[] base = buildBaseNoIndex();
-        recoverFuzzOnBase(base, 919191L, Integer.parseInt(System.getenv().getOrDefault("FUZZ_CASES", "50")), ORIGINAL_ROWS, "noIndex");
+        recoverFuzzOnBase(base, Long.parseLong(System.getenv().getOrDefault("FUZZ_SEED", "919191")), Integer.parseInt(System.getenv().getOrDefault("FUZZ_CASES", "50")), ORIGINAL_ROWS, "noIndex");
     }
 
     @Test
     void readerFuzz_noIndex_seed919191() throws Exception {
         byte[] base = buildBaseNoIndex();
-        readerFuzzOnBase(base, 919191L, Integer.parseInt(System.getenv().getOrDefault("FUZZ_CASES", "50")), "noIndex");
+        readerFuzzOnBase(base, Long.parseLong(System.getenv().getOrDefault("FUZZ_SEED", "919191")), Integer.parseInt(System.getenv().getOrDefault("FUZZ_CASES", "50")), "noIndex");
     }
 
     @Test
     void recoverFuzz_pageSize1024_seed828282() throws Exception {
         byte[] base = buildBasePage1024();
-        recoverFuzzOnBase(base, 828282L, Integer.parseInt(System.getenv().getOrDefault("FUZZ_CASES", "50")), ORIGINAL_ROWS, "page1024");
+        recoverFuzzOnBase(base, Long.parseLong(System.getenv().getOrDefault("FUZZ_SEED", "828282")), Integer.parseInt(System.getenv().getOrDefault("FUZZ_CASES", "50")), ORIGINAL_ROWS, "page1024");
     }
 
     @Test
     void readerFuzz_pageSize1024_seed828282() throws Exception {
         byte[] base = buildBasePage1024();
-        readerFuzzOnBase(base, 828282L, Integer.parseInt(System.getenv().getOrDefault("FUZZ_CASES", "50")), "page1024");
+        readerFuzzOnBase(base, Long.parseLong(System.getenv().getOrDefault("FUZZ_SEED", "828282")), Integer.parseInt(System.getenv().getOrDefault("FUZZ_CASES", "50")), "page1024");
     }
 
     @Test
     void recoverFuzz_deep50k_seed737373() throws Exception {
         byte[] base = buildBaseDeep50k();
-        recoverFuzzOnBase(base, 737373L, Integer.parseInt(System.getenv().getOrDefault("FUZZ_CASES", "50")), 50001, "deep50k");
+        recoverFuzzOnBase(base, Long.parseLong(System.getenv().getOrDefault("FUZZ_SEED", "737373")), Integer.parseInt(System.getenv().getOrDefault("FUZZ_CASES", "50")), 50001, "deep50k");
     }
 
     @Test
     void readerFuzz_deep50k_seed737373() throws Exception {
         byte[] base = buildBaseDeep50k();
-        readerFuzzOnBase(base, 737373L, Integer.parseInt(System.getenv().getOrDefault("FUZZ_CASES", "50")), "deep50k");
+        readerFuzzOnBase(base, Long.parseLong(System.getenv().getOrDefault("FUZZ_SEED", "737373")), Integer.parseInt(System.getenv().getOrDefault("FUZZ_CASES", "50")), "deep50k");
     }
 
     private String sqliteDumpRows(Path db, String table) throws Exception {
